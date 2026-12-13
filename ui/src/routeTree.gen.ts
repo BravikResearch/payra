@@ -14,6 +14,7 @@ import { Route as ProtectedRouteRouteImport } from './routes/_protected/route'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as ProtectedAnalyticsRouteImport } from './routes/_protected/analytics'
 import { Route as ProtectedBillingRouteImport } from './routes/_protected/billing'
+import { Route as ProtectedConnectAiRouteImport } from './routes/_protected/connect-ai'
 import { Route as ProtectedMessagesIndexRouteImport } from './routes/_protected/messages/index'
 import { Route as ProtectedMessagesNewRouteImport } from './routes/_protected/messages/new'
 
@@ -41,6 +42,11 @@ const ProtectedBillingRoute = ProtectedBillingRouteImport.update({
   path: '/billing',
   getParentRoute: () => ProtectedRouteRoute,
 } as any)
+const ProtectedConnectAiRoute = ProtectedConnectAiRouteImport.update({
+  id: '/connect-ai',
+  path: '/connect-ai',
+  getParentRoute: () => ProtectedRouteRoute,
+} as any)
 const ProtectedMessagesIndexRoute = ProtectedMessagesIndexRouteImport.update({
   id: '/messages/',
   path: '/messages/',
@@ -57,6 +63,7 @@ export interface FileRoutesByFullPath {
   '/login': typeof LoginRoute
   '/analytics': typeof ProtectedAnalyticsRoute
   '/billing': typeof ProtectedBillingRoute
+  '/connect-ai': typeof ProtectedConnectAiRoute
   '/messages/new': typeof ProtectedMessagesNewRoute
   '/messages/': typeof ProtectedMessagesIndexRoute
 }
@@ -65,6 +72,7 @@ export interface FileRoutesByTo {
   '/login': typeof LoginRoute
   '/analytics': typeof ProtectedAnalyticsRoute
   '/billing': typeof ProtectedBillingRoute
+  '/connect-ai': typeof ProtectedConnectAiRoute
   '/messages/new': typeof ProtectedMessagesNewRoute
   '/messages': typeof ProtectedMessagesIndexRoute
 }
@@ -75,15 +83,29 @@ export interface FileRoutesById {
   '/login': typeof LoginRoute
   '/_protected/analytics': typeof ProtectedAnalyticsRoute
   '/_protected/billing': typeof ProtectedBillingRoute
+  '/_protected/connect-ai': typeof ProtectedConnectAiRoute
   '/_protected/messages/new': typeof ProtectedMessagesNewRoute
   '/_protected/messages/': typeof ProtectedMessagesIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
-    '/' | '/login' | '/analytics' | '/billing' | '/messages/new' | '/messages/'
+    | '/'
+    | '/login'
+    | '/analytics'
+    | '/billing'
+    | '/connect-ai'
+    | '/messages/new'
+    | '/messages/'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/login' | '/analytics' | '/billing' | '/messages/new' | '/messages'
+  to:
+    | '/'
+    | '/login'
+    | '/analytics'
+    | '/billing'
+    | '/connect-ai'
+    | '/messages/new'
+    | '/messages'
   id:
     | '__root__'
     | '/'
@@ -91,6 +113,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/_protected/analytics'
     | '/_protected/billing'
+    | '/_protected/connect-ai'
     | '/_protected/messages/new'
     | '/_protected/messages/'
   fileRoutesById: FileRoutesById
@@ -138,6 +161,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ProtectedBillingRouteImport
       parentRoute: typeof ProtectedRouteRoute
     }
+    '/_protected/connect-ai': {
+      id: '/_protected/connect-ai'
+      path: '/connect-ai'
+      fullPath: '/connect-ai'
+      preLoaderRoute: typeof ProtectedConnectAiRouteImport
+      parentRoute: typeof ProtectedRouteRoute
+    }
     '/_protected/messages/': {
       id: '/_protected/messages/'
       path: '/messages'
@@ -158,6 +188,7 @@ declare module '@tanstack/react-router' {
 interface ProtectedRouteRouteChildren {
   ProtectedAnalyticsRoute: typeof ProtectedAnalyticsRoute
   ProtectedBillingRoute: typeof ProtectedBillingRoute
+  ProtectedConnectAiRoute: typeof ProtectedConnectAiRoute
   ProtectedMessagesNewRoute: typeof ProtectedMessagesNewRoute
   ProtectedMessagesIndexRoute: typeof ProtectedMessagesIndexRoute
 }
@@ -165,6 +196,7 @@ interface ProtectedRouteRouteChildren {
 const ProtectedRouteRouteChildren: ProtectedRouteRouteChildren = {
   ProtectedAnalyticsRoute: ProtectedAnalyticsRoute,
   ProtectedBillingRoute: ProtectedBillingRoute,
+  ProtectedConnectAiRoute: ProtectedConnectAiRoute,
   ProtectedMessagesNewRoute: ProtectedMessagesNewRoute,
   ProtectedMessagesIndexRoute: ProtectedMessagesIndexRoute,
 }

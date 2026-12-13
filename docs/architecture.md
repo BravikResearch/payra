@@ -36,8 +36,16 @@ Implemented:
 - **Messages** reads account-scoped history with server-side search, filters,
   sorting, and pagination. It supports queued edits, individual and bulk
   deletion, and starting a new draft from an eligible job.
+- **Connect with AI** (`/connect-ai`) lets users create, copy once, and revoke
+  named Personal Access Tokens (`api_tokens`, up to 10 active keys per account)
+  and provides a copy-ready MCP setup snippet.
+- Built-in stateless **Remote MCP server** (`POST /mcp`, Streamable HTTP
+  JSON-RPC 2.0) authenticated by Bearer Personal Access Tokens. Exposes 8 tools
+  (`get_credit_balance`, `get_analytics`, `list_contacts`, `save_contact`,
+  `list_messages`, `schedule_sms`, `edit_sms`, `delete_sms`) that call the
+  shared `modules/sms/` service functions directly under the token's account.
 - PostgreSQL 18 Compose service and migrations for accounts, sessions, profiles,
-  SMS recipients, jobs, provider-aware send attempts, and credits.
+  SMS recipients, jobs, provider-aware send attempts, credits, and API tokens.
 
 Deferred:
 
@@ -183,6 +191,11 @@ server/
         ├── health/
         │   ├── mod.rs
         │   └── routes.rs       Database health
+        ├── mcp/
+        │   ├── mod.rs          POST /mcp route, 64 KiB body limit, and API-token middleware
+        │   ├── protocol.rs     Stateless Streamable HTTP JSON-RPC 2.0 lifecycle
+        │   ├── catalog.rs      LazyLock-cached static JSON Schemas for tools/list
+        │   └── tools.rs        tools/call dispatcher into shared modules/sms/ services
         ├── profile/
         │   ├── mod.rs
         │   ├── routes.rs       Profile reads, updates, and route registration
@@ -191,23 +204,30 @@ server/
         │   ├── avatar.rs       Validate, re-encode, and publish an upload
         │   ├── avatar_storage.rs  Scoped Garage client and best-effort deletes
         │   └── deletion.rs     Browser proof and account deletion
-        └── sms/
-            ├── routes.rs       Browser scheduling and recipient route registration
-            ├── jobs.rs         Browser job history, edits, and deletion
-            ├── recipients.rs   Saved contact CRUD and validation
-            ├── repository.rs   Account-scoped writes, Android/HTTP claims, stuck-attempt query, and NOTIFY
-            ├── results.rs      Row-locked result settlement, retry/refund policy, and recover_stuck_attempts()
-            ├── scheduling.rs   Shared message and time validation
-            ├── providers/
-            │   ├── mod.rs            SmsMessage, DeliveryOutcome, and SmsProvider trait
-            │   ├── android.rs        Android gateway auth, WebSocket relay, /claim and /result routes
-            │   ├── dispatcher.rs     Parallel JoinSet HTTP batch dispatcher (dispatch_due_jobs)
-            │   └── sms_bangladesh.rs SMS Bangladesh HTTP adapter (5s connect / 15s request timeouts)
-            └── ...             Analytics, credits, phone normalization, and SMS part counting
+        ├── sms/
+        │   ├── mod.rs          SmsCaller (Session | ApiToken) and shared service exports
+        │   ├── routes.rs       Browser scheduling/route registration and shared schedule_for_caller
+        │   ├── jobs.rs         Job history, edits, and deletion shared by browser and MCP
+        │   ├── recipients.rs   Saved contact CRUD and validation shared by browser and MCP
+        │   ├── repository.rs   Account-scoped writes, Android/HTTP claims, stuck-attempt query, and NOTIFY
+        │   ├── results.rs      Row-locked result settlement, retry/refund policy, and recover_stuck_attempts()
+        │   ├── scheduling.rs   Shared message and time validation
+        │   ├── providers/
+        │   │   ├── mod.rs            SmsMessage, DeliveryOutcome, and SmsProvider trait
+        │   │   ├── android.rs        Android gateway auth, WebSocket relay, /claim and /result routes
+        │   │   ├── dispatcher.rs     Parallel JoinSet HTTP batch dispatcher (dispatch_due_jobs)
+        │   │   └── sms_bangladesh.rs SMS Bangladesh HTTP adapter (5s connect / 15s request timeouts)
+        │   └── ...             Analytics, credits, phone normalization, and SMS part counting
+        └── tokens/
+            ├── mod.rs          Token constants and public exports
+            ├── routes.rs       Browser GET/POST /api/tokens and DELETE /api/tokens/{token_id}
+            ├── middleware.rs   Bearer payra_<64 hex> verification and 5-min throttled last_used_at
+            └── repository.rs   api_tokens SQL and revocation-safe lock_active_token()
 ```
 
 `lib.rs::serve()` supplies the pool, Google verifier, token signer, origins, media base
-URL, and optional avatar storage through `AppState`, and merges
+URL, and optional avatar storage through `AppState`, merges `modules::mcp::routes`
+outside browser CORS/`Origin`/cookie middleware, and merges
 `providers::android::routes` only when `SMS_PROVIDER=android`. The auth proof verifier combines the API
 origin with its purpose-specific refresh, logout, or deletion path. Access
 middleware receives only the signer, not the database pool. Profile reads,
@@ -235,6 +255,7 @@ ui/src/
 │       ├── route.tsx                Browser-session check, Sidebar, Outlet, Toaster
 │       ├── analytics.tsx            /analytics
 │       ├── billing.tsx              /billing — Buy Credits shell
+│       ├── connect-ai.tsx           /connect-ai — Connect with AI (API keys & MCP setup)
 │       └── messages/
 │           ├── index.tsx            /messages — Messages
 │           └── new.tsx              /messages/new — Schedule SMS
@@ -264,8 +285,13 @@ ui/src/
 │   │   ├── ScheduleMessagePage.tsx  Scheduling form and submission feedback
 │   │   ├── queries.ts              Session-scoped saved contacts and job pages
 │   │   └── mutations.ts            Contact and job writes with cache refresh
-│   └── billing/
-│       └── BuyCreditsPage.tsx       Empty credits shell
+│   ├── billing/
+│   │   └── BuyCreditsPage.tsx       Empty credits shell
+│   └── tokens/
+│       ├── api-token.ts             Branded token types, boundary parsers, and MCP snippet builder
+│       ├── queries.ts               Session-scoped active API token query
+│       ├── mutations.ts             API key create/revoke mutations with cache updates
+│       └── ConnectAiPage.tsx        API keys management card and MCP setup card
 ├── components/                      Source-owned BoardUI application/base/foundations
 ├── shared/api/
 │   ├── client.ts                    Bare Axios client
@@ -293,8 +319,9 @@ protected request helper. The SMS module keeps schedule-response parsing and
 error mapping in `schedule-api.ts`.
 
 The sidebar order is **Schedule SMS** (`/messages/new`), **Messages** (`/messages`),
-**Analytics** (`/analytics`), then **Buy Credits** (`/billing`). They share the
-pathless protected layout. Trailing slashes are normalized for sidebar selection.
+**Analytics** (`/analytics`), **Buy Credits** (`/billing`), then **Connect with AI**
+(`/connect-ai`). They share the pathless protected layout. Trailing slashes are
+normalized for sidebar selection.
 
 - **Schedule SMS** loads the full saved-contact list into a session-scoped
   TanStack Query cache. Search and 10-per-page contact pagination run locally.
@@ -354,14 +381,16 @@ runs the same build as `build`, not a separate route-only generator.
 ## API and data
 
 See the [API reference](apis.md) for registered routes. Health and auth routes sit
-outside the browser access-JWT middleware; profile and browser SMS routes sit
-inside it. SMS writes also check the active session inside the transaction.
-Android routes are mounted separately with their own gateway key. Detailed
-browser authentication and security boundaries are in [authentication](auth.md).
+outside the browser access-JWT middleware; profile, browser SMS, and API token
+management routes sit inside it. SMS writes lock the account and verify either
+the active browser session or the active API token (`SmsCaller`) inside the
+transaction. `POST /mcp` and the Android routes are mounted separately with
+their own Bearer token authentication. Detailed authentication and security
+boundaries are in [authentication](auth.md).
 
-The profile/auth schema has `accounts`, `auth_sessions`, and
-`profile_deletion_challenges`. Account deletion cascades to sessions, challenges,
-and SMS records. An uploaded avatar's object key lives on the account; there is no
+The profile/auth schema has `accounts`, `auth_sessions`,
+`profile_deletion_challenges`, and `api_tokens`. Account deletion cascades to
+sessions, challenges, API tokens, and SMS records. An uploaded avatar's object key lives on the account; there is no
 avatar cleanup table or polling. First login saves the verified Google name/photo
 or `Account`/the default avatar and randomly selects one of three covers. Shared
 asset URLs use `MEDIA_BASE_URL`. Later logins update email only; existing saved
@@ -518,7 +547,7 @@ Checked items are implemented in code, not necessarily live-verified.
 The root Compose runs PostgreSQL; `payra-media/compose.yaml` runs the local Garage
 pilot. Production deployment is planned:
 
-- Same-origin HTTPS through Caddy, `/api/*` forwarded unchanged to Axum,
+- Same-origin HTTPS through Caddy, `/api/*` and `/mcp` forwarded unchanged to Axum,
   including the gateway WebSocket upgrade. Run the UI, API, `sms_scheduler`,
   database, and one-shot migrations as separate deployment roles.
 - Explicitly configure/verify a compatible TanStack Start static/SPA output before

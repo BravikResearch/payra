@@ -21,14 +21,19 @@ phone, including receipt of the SMS and acknowledgment of the gateway's report.
 phone-prefix filters, sortable columns, and a details drawer. Failed, partially
 sent, unknown, and expired jobs can open a new Schedule SMS draft one at a time.
 Users can edit a queued job’s message and send time, or delete eligible jobs
-individually or through the current page’s checkboxes. Beta users spend
-manually granted credits. Payments, consent, carrier delivery receipts, and
-production deployment remain planned.
+individually or through the current page’s checkboxes. **Connect with AI**
+(`/connect-ai`) lets users manage Personal Access Tokens and connect any
+MCP-compatible AI client directly to Payra's built-in `POST /mcp` server to read
+credits, analytics, contacts, and messages or save contacts and
+schedule/edit/delete SMS through the exact same account-scoped validation and
+credit rules. Beta users spend manually granted credits. Payments, consent,
+carrier delivery receipts, and production deployment remain planned.
 
 ## Frontend navigation and loading
 
 The sidebar order is **Schedule SMS** (`/messages/new`), **Messages**
-(`/messages`), **Analytics** (`/analytics`), and **Buy Credits** (`/billing`).
+(`/messages`), **Analytics** (`/analytics`), **Buy Credits** (`/billing`), and
+**Connect with AI** (`/connect-ai`).
 Analytics is a page shell. Buy Credits shows preview packs and directs beta
 users to the admin. Contacts are managed within Schedule SMS, and the account
 menu opens the profile modal. The pathless `_protected`

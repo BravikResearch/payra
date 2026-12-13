@@ -3,6 +3,7 @@ import {
 	RiCalendarScheduleLine,
 	RiCoinLine,
 	RiMessage2Line,
+	RiSparklingLine,
 } from "@remixicon/react";
 
 /** The workspace routes shown in both the app sidebar and its public preview. */
@@ -30,5 +31,11 @@ export const sidebarNavigation = [
 		label: "Buy Credits",
 		icon: RiCoinLine,
 		href: "/billing",
+	},
+	{
+		key: "/connect-ai",
+		label: "Connect with AI",
+		icon: RiSparklingLine,
+		href: "/connect-ai",
 	},
 ];

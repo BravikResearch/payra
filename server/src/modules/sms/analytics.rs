@@ -6,13 +6,14 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use uuid::Uuid;
 
 use super::repository::{self, AnalyticsSummary};
 use crate::modules::auth::AccessIdentity;
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Period {
+pub(crate) enum Period {
     Today,
     #[default]
     Week,
@@ -20,7 +21,7 @@ enum Period {
 }
 
 impl Period {
-    fn days(&self) -> i32 {
+    fn days(self) -> i32 {
         match self {
             Self::Today => 1,
             Self::Week => 7,
@@ -36,6 +37,15 @@ pub(super) struct AnalyticsRequest {
     period: Period,
 }
 
+/// Reads daily job counts for `account_id` over the requested period.
+pub(crate) async fn get_summary(
+    pool: &PgPool,
+    account_id: Uuid,
+    period: Period,
+) -> Result<AnalyticsSummary, sqlx::Error> {
+    repository::analytics_summary(pool, account_id, period.days()).await
+}
+
 /// Reads daily job counts for the account attached by the access middleware.
 pub(super) async fn summary(
     State(pool): State<PgPool>,
@@ -49,15 +59,14 @@ pub(super) async fn summary(
         )
     })?;
 
-    let summary =
-        repository::analytics_summary(&pool, identity.account_id(), request.period.days())
-            .await
-            .map_err(|error| {
-                eprintln!("SMS analytics query failed: {error}");
-                (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    Json(json!({ "error": "sms_analytics_unavailable" })),
-                )
-            })?;
+    let summary = get_summary(&pool, identity.account_id(), request.period)
+        .await
+        .map_err(|error| {
+            eprintln!("SMS analytics query failed: {error}");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "error": "sms_analytics_unavailable" })),
+            )
+        })?;
     Ok(Json(summary))
 }

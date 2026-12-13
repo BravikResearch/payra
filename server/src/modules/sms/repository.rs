@@ -8,7 +8,6 @@ use sqlx::{
 use uuid::Uuid;
 
 use super::jobs::{JOBS_PER_PAGE, JobList, JobSort, JobStatus, ListedJob};
-use crate::modules::auth::AccessIdentity;
 
 const SMS_ANDROID_CLAIM_LOCK: i64 = i64::from_be_bytes(*b"smsclaim");
 const MAX_SAVED_RECIPIENTS: i64 = 30;
@@ -46,7 +45,7 @@ pub(super) struct CreditReservation {
 }
 
 #[derive(Serialize)]
-pub(super) struct SavedRecipient {
+pub(crate) struct SavedRecipient {
     id: String,
     phone: String,
     name: Option<String>,
@@ -92,45 +91,6 @@ impl FromRow<'_, PgRow> for StuckAttempt {
             attempt: row.try_get("attempt_number")?,
         })
     }
-}
-
-pub(super) enum AccountLock {
-    KeyShare,
-    NoKeyUpdate,
-}
-
-pub(super) async fn lock_active_session(
-    connection: &mut PgConnection,
-    identity: AccessIdentity,
-    account_lock: AccountLock,
-) -> Result<bool, sqlx::Error> {
-    // Match account deletion's lock order before taking the session lock.
-    let lock_account = match account_lock {
-        AccountLock::KeyShare => "SELECT id FROM accounts WHERE id = $1 FOR KEY SHARE",
-        AccountLock::NoKeyUpdate => "SELECT id FROM accounts WHERE id = $1 FOR NO KEY UPDATE",
-    };
-    let account = sqlx::query_scalar::<_, Uuid>(lock_account)
-        .bind(identity.account_id())
-        .fetch_optional(&mut *connection)
-        .await?;
-
-    if account.is_none() {
-        return Ok(false);
-    }
-
-    let session: Option<(DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
-        "SELECT idle_expires_at, absolute_expires_at
-         FROM auth_sessions
-         WHERE id = $1 AND account_id = $2
-         FOR SHARE",
-    )
-    .bind(identity.session_id())
-    .bind(identity.account_id())
-    .fetch_optional(connection)
-    .await?;
-
-    let now = Utc::now();
-    Ok(session.is_some_and(|(idle, absolute)| idle > now && absolute > now))
 }
 
 /// Finds the newest unexpired balance for the account.
@@ -354,7 +314,7 @@ struct UpcomingDay {
 }
 
 #[derive(Default, Serialize)]
-pub(super) struct AnalyticsSummary {
+pub(crate) struct AnalyticsSummary {
     activity: Vec<ActivityDay>,
     upcoming: Vec<UpcomingDay>,
 }

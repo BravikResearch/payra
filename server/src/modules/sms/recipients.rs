@@ -9,10 +9,11 @@ use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::{
+    SmsCaller,
     phone::normalize_phone,
-    repository::{self, AccountLock, SavedRecipient},
+    repository::{self, SavedRecipient},
 };
-use crate::modules::auth::AccessIdentity;
+use crate::modules::auth::{AccessIdentity, AccountLock};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -39,7 +40,13 @@ where
     T::deserialize(deserializer).map(Some)
 }
 
-pub(super) enum RecipientRejection {
+#[derive(Serialize)]
+pub(crate) struct SavedRecipientOutcome {
+    pub(crate) created: bool,
+    pub(crate) contact: SavedRecipient,
+}
+
+pub(crate) enum RecipientRejection {
     InvalidId,
     InvalidPhone,
     InvalidName,
@@ -49,6 +56,22 @@ pub(super) enum RecipientRejection {
     LimitReached,
     InactiveSession,
     Unavailable,
+}
+
+impl RecipientRejection {
+    pub(crate) fn error_code(&self) -> &'static str {
+        match self {
+            Self::InvalidId => "invalid_recipient_id",
+            Self::InvalidPhone => "invalid_recipient",
+            Self::InvalidName => "invalid_recipient_name",
+            Self::EmptyUpdate => "empty_recipient_update",
+            Self::NotFound => "recipient_not_found",
+            Self::PhoneAlreadySaved => "recipient_phone_already_saved",
+            Self::LimitReached => "sms_recipient_limit_reached",
+            Self::InactiveSession => "sms_session_inactive",
+            Self::Unavailable => "sms_recipients_unavailable",
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -72,29 +95,68 @@ impl From<sqlx::Error> for RecipientRejection {
 
 impl IntoResponse for RecipientRejection {
     fn into_response(self) -> Response {
-        let (status, error) = match self {
-            Self::InvalidId => (StatusCode::BAD_REQUEST, "invalid_recipient_id"),
-            Self::InvalidPhone => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_recipient"),
-            Self::InvalidName => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_recipient_name"),
-            Self::EmptyUpdate => (StatusCode::UNPROCESSABLE_ENTITY, "empty_recipient_update"),
-            Self::NotFound => (StatusCode::NOT_FOUND, "recipient_not_found"),
-            Self::PhoneAlreadySaved => (StatusCode::CONFLICT, "recipient_phone_already_saved"),
-            Self::LimitReached => (StatusCode::CONFLICT, "sms_recipient_limit_reached"),
-            Self::InactiveSession => (StatusCode::UNAUTHORIZED, "sms_session_inactive"),
-            Self::Unavailable => (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "sms_recipients_unavailable",
-            ),
+        let status = match self {
+            Self::InvalidId => StatusCode::BAD_REQUEST,
+            Self::InvalidPhone | Self::InvalidName | Self::EmptyUpdate => {
+                StatusCode::UNPROCESSABLE_ENTITY
+            }
+            Self::NotFound => StatusCode::NOT_FOUND,
+            Self::PhoneAlreadySaved | Self::LimitReached => StatusCode::CONFLICT,
+            Self::InactiveSession => StatusCode::UNAUTHORIZED,
+            Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
         };
-        (status, Json(ErrorResponse { error })).into_response()
+        (
+            status,
+            Json(ErrorResponse {
+                error: self.error_code(),
+            }),
+        )
+            .into_response()
     }
+}
+
+/// Lists all saved contacts belonging to `account_id`.
+pub(crate) async fn list_for_account(
+    pool: &PgPool,
+    account_id: Uuid,
+) -> Result<Vec<SavedRecipient>, sqlx::Error> {
+    repository::list_recipients(pool, account_id).await
+}
+
+/// Saves a contact for `caller`, or returns the existing row if that phone is already saved.
+pub(crate) async fn save_for_caller(
+    pool: &PgPool,
+    caller: SmsCaller,
+    phone: &str,
+    name: Option<&str>,
+) -> Result<SavedRecipientOutcome, RecipientRejection> {
+    let phone = normalize_phone(phone).ok_or(RecipientRejection::InvalidPhone)?;
+    let name = normalize_name(name)?;
+
+    let mut tx = begin_recipient_write(pool, caller).await?;
+    let account_id = caller.account_id();
+    let outcome = match repository::insert_recipient(&mut tx, account_id, &phone, name).await? {
+        Some(contact) => SavedRecipientOutcome {
+            created: true,
+            contact,
+        },
+        None => SavedRecipientOutcome {
+            created: false,
+            contact: repository::find_recipient(&mut tx, account_id, &phone)
+                .await?
+                .ok_or(RecipientRejection::LimitReached)?,
+        },
+    };
+    tx.commit().await?;
+
+    Ok(outcome)
 }
 
 pub(super) async fn list(
     State(pool): State<PgPool>,
     Extension(identity): Extension<AccessIdentity>,
 ) -> Result<Json<Vec<SavedRecipient>>, RecipientRejection> {
-    let recipients = repository::list_recipients(&pool, identity.account_id()).await?;
+    let recipients = list_for_account(&pool, identity.account_id()).await?;
     Ok(Json(recipients))
 }
 
@@ -103,25 +165,19 @@ pub(super) async fn save(
     Extension(identity): Extension<AccessIdentity>,
     Json(request): Json<SaveRecipientRequest>,
 ) -> Result<(StatusCode, Json<SavedRecipient>), RecipientRejection> {
-    let phone = normalize_phone(&request.phone).ok_or(RecipientRejection::InvalidPhone)?;
-    let name = normalize_name(request.name.as_deref())?;
-
-    let mut tx = begin_recipient_write(&pool, identity).await?;
-
-    let account_id = identity.account_id();
-    let (status, recipient) =
-        match repository::insert_recipient(&mut tx, account_id, &phone, name).await? {
-            Some(recipient) => (StatusCode::CREATED, recipient),
-            None => (
-                StatusCode::OK,
-                repository::find_recipient(&mut tx, account_id, &phone)
-                    .await?
-                    .ok_or(RecipientRejection::LimitReached)?,
-            ),
-        };
-    tx.commit().await?;
-
-    Ok((status, Json(recipient)))
+    let outcome = save_for_caller(
+        &pool,
+        SmsCaller::Session(identity),
+        &request.phone,
+        request.name.as_deref(),
+    )
+    .await?;
+    let status = if outcome.created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(outcome.contact)))
 }
 
 pub(super) async fn update(
@@ -145,7 +201,7 @@ pub(super) async fn update(
         .map(|name| normalize_name(name.as_deref()))
         .transpose()?;
 
-    let mut tx = begin_recipient_write(&pool, identity).await?;
+    let mut tx = begin_recipient_write(&pool, SmsCaller::Session(identity)).await?;
 
     let recipient = repository::update_recipient(
         &mut tx,
@@ -167,7 +223,7 @@ pub(super) async fn delete(
     Path(recipient_id): Path<String>,
 ) -> Result<StatusCode, RecipientRejection> {
     let recipient_id = Uuid::parse_str(&recipient_id).map_err(|_| RecipientRejection::InvalidId)?;
-    let mut tx = begin_recipient_write(&pool, identity).await?;
+    let mut tx = begin_recipient_write(&pool, SmsCaller::Session(identity)).await?;
     if !repository::delete_recipient(&mut tx, identity.account_id(), recipient_id).await? {
         return Err(RecipientRejection::NotFound);
     }
@@ -178,11 +234,14 @@ pub(super) async fn delete(
 
 async fn begin_recipient_write(
     pool: &PgPool,
-    identity: AccessIdentity,
+    caller: SmsCaller,
 ) -> Result<Transaction<'_, Postgres>, RecipientRejection> {
     let mut tx = pool.begin().await?;
     // Serialize contact writes for this account before checking the limit or resolving a duplicate.
-    if !repository::lock_active_session(&mut tx, identity, AccountLock::NoKeyUpdate).await? {
+    if !caller
+        .lock_for_write(&mut tx, AccountLock::NoKeyUpdate)
+        .await?
+    {
         return Err(RecipientRejection::InactiveSession);
     }
     Ok(tx)

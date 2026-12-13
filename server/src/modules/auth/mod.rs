@@ -14,6 +14,7 @@ pub(crate) use self::{
     google::GoogleVerifier,
     middleware::require_access,
     proof::{ProofPurpose, verify_browser_proof},
+    repository::{AccountLock, lock_account, lock_active_session},
     routes::routes,
     tokens::{AccessIdentity, TokenSigner},
 };
