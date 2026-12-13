@@ -24,6 +24,10 @@
 | POST | `/api/sms/jobs` | Save one job per recipient and send time in a single transaction. |
 | PATCH | `/api/sms/jobs/{job_id}` | Edit the message or send time of an owned queued job. |
 | DELETE | `/api/sms/jobs/{job_id}` | Permanently remove an owned job and its attempt while it is not sending. |
+| GET | `/api/tokens` | List the signed-in account’s active Personal Access Tokens and per-account cap. |
+| POST | `/api/tokens` | Create a named Personal Access Token (`payra_…`, returned once) for MCP access. |
+| DELETE | `/api/tokens/{token_id}` | Revoke an owned Personal Access Token immediately. |
+| POST | `/mcp` | Stateless Streamable HTTP JSON-RPC 2.0 Remote MCP server authenticated via Personal Access Token. |
 | WebSocket | `/api/sms/gateway/ws` | Mounted only when `SMS_PROVIDER=android`. Authenticates Android and delivers `work_available` notices. |
 | POST | `/api/sms/gateway/jobs/claim` | Mounted only when `SMS_PROVIDER=android`. Returns Android's outstanding assignment or claims one due SMS job. |
 | POST | `/api/sms/gateway/jobs/{job_id}/result` | Mounted only when `SMS_PROVIDER=android`. Saves Android's send outcome and acknowledges the reported attempt. |
@@ -127,6 +131,59 @@ already on the list still returns `200` with the existing recipient.
 `PATCH /api/sms/recipients/{recipient_id}` accepts `phone`, `name`, or both. Omitted fields keep their current values. A `null` or blank name clears it. A supplied phone must be a valid Bangladeshi mobile number. The route requires an active session and returns `200 OK` with `{ id, phone, name }`. It returns `404` for an unavailable recipient and `409` if another recipient on the account already uses that number. Existing jobs keep the number saved when they were scheduled.
 
 `DELETE /api/sms/recipients/{recipient_id}` requires an active session and returns `204 No Content` after removing the recipient. An unavailable recipient returns `404`. Existing jobs keep the number saved when they were scheduled.
+
+### Personal Access Tokens
+
+Personal Access Token routes sit inside the browser access-JWT and Origin
+middleware. Writes also lock the account and verify the active session.
+
+- `GET /api/tokens` returns `200 OK` with `Cache-Control: no-store` and
+  `{ tokens: [{ id, name, token_prefix, last_used_at, created_at }], max_tokens }`.
+  Only active (unrevoked) tokens are listed, newest first; raw secrets and
+  hashes are never returned.
+- `POST /api/tokens` accepts `{ name }` (trimmed, 1–60 characters, no control
+  characters). It generates 32 random bytes as `payra_<64 hex>`, stores only its
+  SHA-256 hash and 12-character `token_prefix`, enforces a cap of **10 active
+  tokens** per account (`409 api_token_limit_reached`), and returns
+  `201 Created` with `Cache-Control: no-store` and `{ token, api_token }`. The
+  plaintext `token` is never shown again.
+- `DELETE /api/tokens/{token_id}` sets `revoked_at` on the owned active token
+  and returns `204 No Content` (or `404 api_token_not_found`).
+
+### Remote MCP Server (`POST /mcp`)
+
+`POST /mcp` is mounted directly on the API server outside browser CORS,
+`Origin`, and cookie middleware (the same isolation pattern as the Android
+gateway). Every request requires `Authorization: Bearer payra_<64 hex>` (64 KiB
+body limit); missing, malformed, or revoked tokens return `401 Unauthorized`.
+Matching tokens refresh `last_used_at` at most once every 5 minutes to avoid
+write contention.
+
+The endpoint implements stateless **Streamable HTTP JSON-RPC 2.0** (one request
+per `POST /mcp`; JSON-RPC batch arrays return `-32600`). Notifications with no
+`id` (such as `notifications/initialized`) return `202 Accepted` with an empty
+body. Supported methods: `initialize` (negotiates `2025-06-18`, `2025-03-26`, or
+`2024-11-05`), `ping`, `tools/list`, and `tools/call`. Responses set
+`Cache-Control: no-store`.
+
+All tools run strictly against the authenticated token's `account_id` (never an
+agent-supplied account ID) and share the same SMS service functions, validation,
+and credit rules as the browser API. Write tools lock both the `accounts` row
+and the active `api_tokens` row (`FOR SHARE`) inside the transaction so a
+revoked token cannot finish an in-flight write. Domain/validation errors return
+MCP `{ content: [{ type: "text", text }], isError: true }` so the AI agent can
+read the error code and recover.
+
+| Tool | Kind | Behavior |
+| --- | --- | --- |
+| `get_credit_balance` | Read | Returns `{ available_credits, reserved_credits, expires_at }`. |
+| `get_analytics` | Read | Daily activity and upcoming queued counts for `period` (`today` \| `week` \| `month`). |
+| `list_contacts` | Read | Lists saved `{ id, phone, name }` contacts for the account. |
+| `save_contact` | Write | Saves a Bangladesh mobile number (`phone`, optional `name`) or returns the existing contact. |
+| `list_messages` | Read | Paginated messages with optional `page`, `q`, `status`, `prefix`, and `sort`. |
+| `schedule_sms` | Write | Schedules `message` to saved `recipient_ids` at 1–5 future UTC `send_times` (saved contacts only; 5-part max, 10-min lead, atomic credit reservation). |
+| `edit_sms` | Write | Updates `message` and/or `send_at` on an owned queued `job_id`. |
+| `delete_sms` | Write | Deletes an owned non-sending `job_id` and refunds reserved credits if queued. |
 
 ### Android gateway
 

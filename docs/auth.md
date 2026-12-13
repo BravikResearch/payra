@@ -11,7 +11,7 @@ Environment setup belongs in [architecture](architecture.md#local-development).
 | --- | --- |
 | Cookies | Host-only `Secure`, `HttpOnly`, `SameSite=Lax` JWTs: `payra_access` at `/api`, refresh at `/api/auth`. JavaScript cannot read them. |
 | IndexedDB | `payra-auth` version 1: `browserKeys` holds CryptoKey pairs with non-exportable P-256 private keys; public keys are exportable. `authSession/current` holds `{ session_id, refresh_token_hash, keyId }`, not tokens. |
-| PostgreSQL | `accounts` and one `auth_sessions` row per login, with account ID, public key, counter, and created/idle/absolute deadlines. No refresh tokens or used-proof IDs are stored. |
+| PostgreSQL | `accounts`, one `auth_sessions` row per login (with account ID, public key, counter, and created/idle/absolute deadlines), and `api_tokens` (SHA-256 hashes of Personal Access Tokens for MCP). No raw refresh tokens, raw API tokens, or used-proof IDs are stored. |
 
 Access lasts **10 minutes**. Refresh inactivity is **30 days**, capped by a
 **90-day absolute** session deadline. Keep separate access/refresh JWT secrets
@@ -141,7 +141,7 @@ can still confirm deletion.
    ID, timestamp, and base64url SHA-256 hash of the nonce. Refresh/logout proofs
    are not accepted. Neither request creates a login.
 3. The transaction deletes the account. PostgreSQL cascades to its sessions,
-   challenges, saved recipients, SMS jobs, and send attempts. After commit
+   challenges, API tokens, saved recipients, SMS jobs, and send attempts. After commit
    Payra tries to delete the current owned avatar in the background, with one
    retry. The API clears both cookies and returns the ended session ID. The UI
    reuses the existing local key/cache cleanup and session-ended notification.
@@ -305,6 +305,29 @@ sessions leave the protected view; a different newer login instead clears the ol
 view/revalidates routes outside the lock. This protects against delayed notices,
 not arbitrary stale HTTP responses. Without BroadcastChannel, other tabs discover
 missing cookies on their next API request.
+
+## Personal Access Tokens (MCP)
+
+Browser sessions do not cover external AI clients. Instead, signed-in users
+manage long-lived Personal Access Tokens from **Connect with AI** (`/connect-ai`)
+via `GET/POST /api/tokens` and `DELETE /api/tokens/{token_id}` (guarded by the
+browser access JWT, Origin check, and active-session lock).
+
+- **Format & storage:** Tokens are 32 cryptographically random bytes encoded as
+  `payra_<64 hex>`. Only the 12-character `token_prefix` and 32-byte SHA-256
+  `token_hash` (unique index) are saved in `api_tokens`; the plaintext token is
+  returned once on creation with `Cache-Control: no-store`.
+- **Verification (`POST /mcp`):** `tokens::require_api_token` checks the exact
+  `Bearer payra_<64 hex>` shape in memory before hashing and looking up
+  `token_hash` with `revoked_at IS NULL`. On match it attaches
+  `TokenIdentity { token_id, account_id }` and updates `last_used_at` at most
+  once every 5 minutes to avoid row-lock contention under bursts.
+- **Revocation-safe writes:** Every MCP write transaction locks `accounts` first
+  (`auth::lock_account`, matching account deletion's lock order) and locks the
+  active `api_tokens` row `FOR SHARE` (`tokens::lock_active_token`), preventing
+  a revoked token from completing an in-flight write.
+- **Limits & cleanup:** Each account may hold up to 10 active tokens; revoking
+  sets `revoked_at`, and deleting an account cascades to all of its tokens.
 
 ## Manual verification
 

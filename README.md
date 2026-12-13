@@ -6,7 +6,7 @@
 
 # Payra
 
-Personal SMS scheduling for Bangladesh. Schedule messages ahead of time, deliver through a pluggable SMS provider (Android SIM gateway or outbound HTTP SMS API via `SMS_PROVIDER`), and track statuses and analytics.
+Personal SMS scheduling for Bangladesh. Schedule messages ahead of time from the web UI or any MCP-compatible AI agent (`POST /mcp` with Personal Access Tokens), deliver through a pluggable SMS provider (Android SIM gateway or outbound HTTP SMS API via `SMS_PROVIDER`), and track statuses and analytics.
 
 ## Repository
 
@@ -26,6 +26,6 @@ See [Local development](docs/architecture.md#local-development) for environment 
 | --- | --- |
 | [Architecture](docs/architecture.md) | Setup, module layout, deployment, and merge checklist |
 | [System design](docs/system-design.md) | SMS lifecycle, credits, roadmap, and launch criteria |
-| [API reference](docs/apis.md) | Browser and Android gateway endpoints |
+| [API reference](docs/apis.md) | Browser, Personal Access Token, Remote MCP, and Android gateway endpoints |
 | [Android gateway](docs/android-gateway.md) | Device setup, sending, and reporting |
 | [Authentication](docs/auth.md) | Google login, browser-key sessions, and profiles |
