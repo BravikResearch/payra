@@ -12,22 +12,25 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::{analytics, credits, jobs, recipients, repository, scheduling};
-use crate::{modules::auth::AccessIdentity, state::AppState};
+use super::{SmsCaller, analytics, credits, jobs, recipients, repository, scheduling};
+use crate::{
+    modules::auth::{AccessIdentity, AccountLock},
+    state::AppState,
+};
 
 const MAX_SEND_TIMES: usize = 5;
 const MAX_REQUEST_BYTES: usize = 16 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ScheduleRequest {
+pub(crate) struct ScheduleRequest {
     message: String,
     recipient_ids: Vec<String>,
     send_times: Vec<DateTime<Utc>>,
 }
 
 #[derive(Serialize)]
-struct ScheduleResponse {
+pub(crate) struct ScheduleResponse {
     job_ids: Vec<String>,
 }
 
@@ -36,11 +39,22 @@ struct ErrorResponse {
     error: &'static str,
 }
 
-enum ScheduleRejection {
+pub(crate) enum ScheduleRejection {
     Invalid(&'static str),
     InactiveSession,
     Unavailable,
     Unconfirmed,
+}
+
+impl ScheduleRejection {
+    pub(crate) fn error_code(&self) -> &'static str {
+        match self {
+            Self::Invalid(error) => error,
+            Self::InactiveSession => "sms_session_inactive",
+            Self::Unavailable => "sms_scheduling_unavailable",
+            Self::Unconfirmed => "sms_schedule_unconfirmed",
+        }
+    }
 }
 
 impl From<sqlx::Error> for ScheduleRejection {
@@ -51,16 +65,18 @@ impl From<sqlx::Error> for ScheduleRejection {
 
 impl IntoResponse for ScheduleRejection {
     fn into_response(self) -> Response {
-        let (status, error) = match self {
-            Self::Invalid(error) => (StatusCode::UNPROCESSABLE_ENTITY, error),
-            Self::InactiveSession => (StatusCode::UNAUTHORIZED, "sms_session_inactive"),
-            Self::Unavailable => (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "sms_scheduling_unavailable",
-            ),
-            Self::Unconfirmed => (StatusCode::SERVICE_UNAVAILABLE, "sms_schedule_unconfirmed"),
+        let status = match self {
+            Self::Invalid(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::InactiveSession => StatusCode::UNAUTHORIZED,
+            Self::Unavailable | Self::Unconfirmed => StatusCode::SERVICE_UNAVAILABLE,
         };
-        (status, Json(ErrorResponse { error })).into_response()
+        (
+            status,
+            Json(ErrorResponse {
+                error: self.error_code(),
+            }),
+        )
+            .into_response()
     }
 }
 
@@ -94,11 +110,12 @@ pub(crate) fn routes() -> Router<AppState> {
         )
 }
 
-async fn schedule(
-    State(pool): State<PgPool>,
-    Extension(identity): Extension<AccessIdentity>,
-    Json(request): Json<ScheduleRequest>,
-) -> Result<(StatusCode, Json<ScheduleResponse>), ScheduleRejection> {
+/// Validates and atomically schedules SMS jobs to saved contacts with credit reservation.
+pub(crate) async fn schedule_for_caller(
+    pool: &PgPool,
+    caller: SmsCaller,
+    request: &ScheduleRequest,
+) -> Result<ScheduleResponse, ScheduleRejection> {
     let credits_per_job =
         scheduling::validate_message(&request.message).map_err(ScheduleRejection::Invalid)?;
     let recipient_ids = parse_recipient_ids(&request.recipient_ids)?;
@@ -109,13 +126,14 @@ async fn schedule(
         .ok_or(ScheduleRejection::Invalid("too_many_sms_jobs"))?;
 
     let mut tx = pool.begin().await?;
-    if !repository::lock_active_session(&mut tx, identity, repository::AccountLock::KeyShare)
+    if !caller
+        .lock_for_write(&mut tx, AccountLock::KeyShare)
         .await?
     {
         return Err(ScheduleRejection::InactiveSession);
     }
 
-    let account_id = identity.account_id();
+    let account_id = caller.account_id();
     let balance = repository::lock_active_credit_balance(&mut tx, account_id).await?;
     // Check after any lock wait so the minute-based cutoff is still current.
     let now = Utc::now();
@@ -158,7 +176,16 @@ async fn schedule(
         .await
         .map_err(|_| ScheduleRejection::Unconfirmed)?;
 
-    Ok((StatusCode::CREATED, Json(ScheduleResponse { job_ids })))
+    Ok(ScheduleResponse { job_ids })
+}
+
+async fn schedule(
+    State(pool): State<PgPool>,
+    Extension(identity): Extension<AccessIdentity>,
+    Json(request): Json<ScheduleRequest>,
+) -> Result<(StatusCode, Json<ScheduleResponse>), ScheduleRejection> {
+    let response = schedule_for_caller(&pool, SmsCaller::Session(identity), &request).await?;
+    Ok((StatusCode::CREATED, Json(response)))
 }
 
 fn validate_send_times(send_times: &[DateTime<Utc>]) -> Result<(), ScheduleRejection> {
