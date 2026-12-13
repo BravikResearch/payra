@@ -2071,6 +2071,7 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "dotenvy",
+ "getrandom 0.4.3",
  "hex",
  "image",
  "jsonwebtoken",

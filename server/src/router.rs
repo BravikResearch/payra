@@ -1,5 +1,5 @@
 use crate::{
-    modules::{auth, health, profile, sms},
+    modules::{auth, health, profile, sms, tokens},
     request_origin,
     state::AppState,
 };
@@ -34,6 +34,7 @@ pub(crate) fn build(state: AppState) -> Router {
     let protected = Router::new()
         .merge(profile::routes())
         .merge(sms::routes())
+        .merge(tokens::routes())
         .route_layer(authentication);
 
     Router::new()

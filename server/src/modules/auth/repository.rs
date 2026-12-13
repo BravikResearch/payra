@@ -5,6 +5,56 @@ use sqlx::{
     types::{Json, Uuid},
 };
 
+use super::tokens::AccessIdentity;
+
+pub(crate) enum AccountLock {
+    KeyShare,
+    NoKeyUpdate,
+}
+
+/// Locks the account row to serialize writes against account deletion.
+pub(crate) async fn lock_account(
+    connection: &mut PgConnection,
+    account_id: Uuid,
+    account_lock: AccountLock,
+) -> Result<bool, sqlx::Error> {
+    let lock_account = match account_lock {
+        AccountLock::KeyShare => "SELECT id FROM accounts WHERE id = $1 FOR KEY SHARE",
+        AccountLock::NoKeyUpdate => "SELECT id FROM accounts WHERE id = $1 FOR NO KEY UPDATE",
+    };
+    let account = sqlx::query_scalar::<_, Uuid>(lock_account)
+        .bind(account_id)
+        .fetch_optional(connection)
+        .await?;
+
+    Ok(account.is_some())
+}
+
+/// Locks the account row (matching account deletion's lock order) and verifies the session is active.
+pub(crate) async fn lock_active_session(
+    connection: &mut PgConnection,
+    identity: AccessIdentity,
+    account_lock: AccountLock,
+) -> Result<bool, sqlx::Error> {
+    if !lock_account(connection, identity.account_id(), account_lock).await? {
+        return Ok(false);
+    }
+
+    let session: Option<(DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT idle_expires_at, absolute_expires_at
+         FROM auth_sessions
+         WHERE id = $1 AND account_id = $2
+         FOR SHARE",
+    )
+    .bind(identity.session_id())
+    .bind(identity.account_id())
+    .fetch_optional(connection)
+    .await?;
+
+    let now = Utc::now();
+    Ok(session.is_some_and(|(idle, absolute)| idle > now && absolute > now))
+}
+
 pub(super) struct CreatedSession {
     pub(super) id: Uuid,
     pub(super) refresh_counter: i64,
