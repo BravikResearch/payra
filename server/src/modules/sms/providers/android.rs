@@ -21,11 +21,12 @@ use subtle::ConstantTimeEq;
 use tokio::{sync::watch, time::sleep};
 use uuid::Uuid;
 
-use super::{
-    repository,
-    results::{self, ResultRecord, SmsOutcome},
+use super::super::{
+    repository::{self, ClaimedJob},
+    results::{self, AttemptResult, Outcome, ResultRecord},
 };
 
+const ANDROID_PROVIDER_ID: &str = "android";
 const WORK_CHANNEL: &str = "sms_work_available";
 const WORK_NOTICE: &str = r#"{"type":"work_available"}"#;
 
@@ -35,10 +36,49 @@ struct GatewayState {
     notices: watch::Receiver<()>,
 }
 
+#[derive(Serialize)]
+struct GatewayJobResponse {
+    id: String,
+    attempt: i32,
+    to: String,
+    text: String,
+}
+
+impl From<ClaimedJob> for GatewayJobResponse {
+    fn from(job: ClaimedJob) -> Self {
+        Self {
+            id: job.id.to_string(),
+            attempt: job.attempt,
+            to: job.recipient_phone,
+            text: job.message_text,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum GatewayStatus {
+    Sent,
+    Failed,
+    Partial,
+    Unknown,
+}
+
+impl From<GatewayStatus> for Outcome {
+    fn from(status: GatewayStatus) -> Self {
+        match status {
+            GatewayStatus::Sent => Self::Sent,
+            GatewayStatus::Failed => Self::Failed,
+            GatewayStatus::Partial => Self::Partial,
+            GatewayStatus::Unknown => Self::Unknown,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct ResultRequest {
     attempt: i32,
-    status: SmsOutcome,
+    status: GatewayStatus,
 }
 
 #[derive(Serialize)]
@@ -47,11 +87,9 @@ struct ResultAck {
     attempt: i32,
 }
 
-pub(crate) fn routes(pool: PgPool, database_url: String, key_sha256: Option<[u8; 32]>) -> Router {
+pub(crate) fn routes(pool: PgPool, database_url: String, key_sha256: [u8; 32]) -> Router {
     let (notify, notices) = watch::channel(());
-    if key_sha256.is_some() {
-        tokio::spawn(relay_work(database_url, pool.clone(), notify));
-    }
+    tokio::spawn(relay_work(database_url, pool.clone(), notify));
 
     Router::new()
         .route("/api/sms/gateway/ws", get(upgrade))
@@ -74,13 +112,19 @@ async fn upgrade(State(state): State<GatewayState>, ws: WebSocketUpgrade) -> Res
 }
 
 async fn claim(State(state): State<GatewayState>) -> Result<Response, StatusCode> {
-    let job = repository::claim_job(&state.pool).await.map_err(|error| {
-        eprintln!("SMS gateway could not confirm a claim: {error}");
-        StatusCode::SERVICE_UNAVAILABLE
-    })?;
+    let job = repository::claim_job_for_android(&state.pool, ANDROID_PROVIDER_ID)
+        .await
+        .map_err(|error| {
+            eprintln!("SMS gateway could not confirm a claim: {error}");
+            StatusCode::SERVICE_UNAVAILABLE
+        })?;
 
     Ok(match job {
-        Some(job) => ([(CACHE_CONTROL, "no-store")], Json(job)).into_response(),
+        Some(job) => (
+            [(CACHE_CONTROL, "no-store")],
+            Json(GatewayJobResponse::from(job)),
+        )
+            .into_response(),
         None => StatusCode::NO_CONTENT.into_response(),
     })
 }
@@ -95,12 +139,21 @@ async fn report_result(
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
 
-    let result = results::record_result(&state.pool, job_id, report.attempt, report.status)
-        .await
-        .map_err(|error| {
-            eprintln!("SMS gateway could not confirm a result: {error}");
-            StatusCode::SERVICE_UNAVAILABLE
-        })?;
+    let result = results::record_result(
+        &state.pool,
+        job_id,
+        report.attempt,
+        AttemptResult {
+            outcome: report.status.into(),
+            provider_ref: None,
+            provider_error: None,
+        },
+    )
+    .await
+    .map_err(|error| {
+        eprintln!("SMS gateway could not confirm a result: {error}");
+        StatusCode::SERVICE_UNAVAILABLE
+    })?;
     match result {
         ResultRecord::Acknowledged => Ok(Json(ResultAck {
             id: job_id.to_string(),
@@ -112,16 +165,15 @@ async fn report_result(
 }
 
 async fn authorize_gateway(
-    State(key_sha256): State<Option<[u8; 32]>>,
+    State(key_sha256): State<[u8; 32]>,
     request: Request,
     next: Next,
 ) -> Result<Response, StatusCode> {
-    require_gateway_key(request.headers(), key_sha256.as_ref())?;
+    require_gateway_key(request.headers(), &key_sha256)?;
     Ok(next.run(request).await)
 }
 
-fn require_gateway_key(headers: &HeaderMap, expected: Option<&[u8; 32]>) -> Result<(), StatusCode> {
-    let expected = expected.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+fn require_gateway_key(headers: &HeaderMap, expected: &[u8; 32]) -> Result<(), StatusCode> {
     let mut values = headers.get_all(AUTHORIZATION).iter();
     let Some((scheme, key)) = values
         .next()
@@ -153,7 +205,7 @@ async fn serve_socket(
 ) {
     // Subscribe before checking work so changes during the query are still observed.
     notices.mark_unchanged();
-    match has_claimable_work(&pool).await {
+    match repository::has_android_claimable_work(&pool, ANDROID_PROVIDER_ID).await {
         Ok(true) => {
             if socket
                 .send(Message::Text(WORK_NOTICE.into()))
@@ -173,7 +225,7 @@ async fn serve_socket(
     loop {
         tokio::select! {
             message = socket.recv() => match message {
-                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return,
+                None | Some(Ok(Message::Close(_)) | Err(_)) => return,
                 Some(Ok(_)) => {}
             },
             change = notices.changed() => {
@@ -204,25 +256,11 @@ async fn listen_for_work(
 
     loop {
         // A None means SQLx has reconnected and restored LISTEN. Catch up from the table.
-        if has_claimable_work(pool).await? {
+        if repository::has_android_claimable_work(pool, ANDROID_PROVIDER_ID).await? {
             notify.send_replace(());
         }
         while listener.try_recv().await?.is_some() {
             notify.send_replace(());
         }
     }
-}
-
-async fn has_claimable_work(pool: &PgPool) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM sms_attempts WHERE result_status IS NULL)
-             OR EXISTS (
-                 SELECT 1 FROM sms_jobs
-                 WHERE status = 'queued'
-                   AND next_attempt_at <= statement_timestamp()
-                   AND send_by > statement_timestamp()
-             )",
-    )
-    .fetch_one(pool)
-    .await
 }
