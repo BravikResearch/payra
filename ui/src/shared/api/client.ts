@@ -6,6 +6,9 @@ if (!baseURL) {
 	throw new Error("VITE_API_URL is required.");
 }
 
+/** Validated Payra API origin configured at build time. */
+export const API_BASE_URL: string = baseURL;
+
 export const api = axios.create({
 	baseURL,
 	withCredentials: true,
