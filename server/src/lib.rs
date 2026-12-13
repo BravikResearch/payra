@@ -43,6 +43,7 @@ pub async fn serve() -> Result<(), Box<dyn Error>> {
         .map(Arc::new);
 
     let listener = TcpListener::bind(settings.bind_addr.as_str()).await?;
+    let mcp = modules::mcp::routes(pool.clone());
     let android_gateway = settings.android_gateway_key_sha256.map(|key_sha256| {
         modules::sms::providers::android::routes(pool.clone(), settings.database_url, key_sha256)
     });
@@ -55,7 +56,7 @@ pub async fn serve() -> Result<(), Box<dyn Error>> {
         media_base_url: settings.media_base_url,
         avatar_storage,
     };
-    let mut app = router::build(state);
+    let mut app = router::build(state).merge(mcp);
     if let Some(gateway) = android_gateway {
         app = app.merge(gateway);
     }
