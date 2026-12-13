@@ -1,5 +1,24 @@
+use std::{env, error::Error, io, sync::Arc};
+
 use reqwest::Url;
-use std::{env, error::Error, io};
+
+use crate::modules::sms::providers::sms_bangladesh::{SmsBangladeshConfig, SmsBangladeshProvider};
+
+const DEFAULT_SMS_MAX_CONCURRENCY: u32 = 5;
+
+enum SmsProviderKind {
+    Android,
+    SmsBangladesh,
+}
+
+/// Ready-to-run SMS delivery backend selected by `SMS_PROVIDER`.
+pub enum DeliveryBackend {
+    Android,
+    SmsBangladesh {
+        provider: Arc<SmsBangladeshProvider>,
+        max_concurrency: u32,
+    },
+}
 
 pub(crate) struct Config {
     pub(crate) database_url: String,
@@ -12,7 +31,7 @@ pub(crate) struct Config {
     pub(crate) google_client_secret: String,
     pub(crate) access_jwt_secret: String,
     pub(crate) refresh_jwt_secret: String,
-    pub(crate) gateway_key_sha256: Option<[u8; 32]>,
+    pub(crate) android_gateway_key_sha256: Option<[u8; 32]>,
 }
 
 pub(crate) struct AvatarStorageConfig {
@@ -25,6 +44,11 @@ pub(crate) struct AvatarStorageConfig {
 }
 
 pub(crate) fn load() -> Result<Config, Box<dyn Error>> {
+    let android_gateway_key_sha256 = match load_sms_provider_kind()? {
+        SmsProviderKind::Android => Some(load_gateway_key_sha256()?),
+        SmsProviderKind::SmsBangladesh => None,
+    };
+
     let settings = Config {
         database_url: env::var("DATABASE_URL")?,
         bind_addr: env::var("BIND_ADDR")?,
@@ -36,7 +60,7 @@ pub(crate) fn load() -> Result<Config, Box<dyn Error>> {
         google_client_secret: env::var("GOOGLE_CLIENT_SECRET")?,
         access_jwt_secret: env::var("ACCESS_JWT_SECRET")?,
         refresh_jwt_secret: env::var("REFRESH_JWT_SECRET")?,
-        gateway_key_sha256: load_gateway_key_sha256()?,
+        android_gateway_key_sha256,
     };
     if let Some(storage) = &settings.avatar_storage
         && storage.public_base.as_str().trim_end_matches('/')
@@ -51,21 +75,74 @@ pub(crate) fn load() -> Result<Config, Box<dyn Error>> {
     Ok(settings)
 }
 
-fn load_gateway_key_sha256() -> Result<Option<[u8; 32]>, io::Error> {
+/// Loads and builds only the active SMS delivery backend required by `sms_scheduler`.
+///
+/// # Errors
+/// Returns an error if `SMS_PROVIDER`, the active provider's settings, or HTTP client setup fails.
+pub fn load_delivery_backend() -> Result<DeliveryBackend, Box<dyn Error>> {
+    match load_sms_provider_kind()? {
+        SmsProviderKind::Android => Ok(DeliveryBackend::Android),
+        SmsProviderKind::SmsBangladesh => {
+            let config = SmsBangladeshConfig {
+                api_url: parse_http_url(
+                    &required_setting("SMS_BANGLADESH_URL")?,
+                    "SMS_BANGLADESH_URL",
+                )?,
+                user: required_setting("SMS_BANGLADESH_USER")?,
+                password: required_setting("SMS_BANGLADESH_PASSWORD")?,
+                from: required_setting("SMS_BANGLADESH_FROM")?,
+            };
+            let max_concurrency = load_sms_max_concurrency()?;
+            let provider = Arc::new(SmsBangladeshProvider::new(config)?);
+            Ok(DeliveryBackend::SmsBangladesh {
+                provider,
+                max_concurrency,
+            })
+        }
+    }
+}
+
+fn load_sms_provider_kind() -> Result<SmsProviderKind, io::Error> {
+    match env::var("SMS_PROVIDER").as_deref().map(str::trim) {
+        Ok("android") => Ok(SmsProviderKind::Android),
+        Ok("sms_bangladesh") => Ok(SmsProviderKind::SmsBangladesh),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "SMS_PROVIDER must be \"android\" or \"sms_bangladesh\"",
+        )),
+    }
+}
+
+fn load_sms_max_concurrency() -> Result<u32, io::Error> {
+    let invalid = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "SMS_MAX_CONCURRENCY must be a positive integer",
+        )
+    };
+    let value = match env::var("SMS_MAX_CONCURRENCY") {
+        Ok(value) => value,
+        Err(env::VarError::NotPresent) => return Ok(DEFAULT_SMS_MAX_CONCURRENCY),
+        Err(_) => return Err(invalid()),
+    };
+    let parsed = value.trim().parse::<u32>().map_err(|_| invalid())?;
+    if parsed == 0 {
+        return Err(invalid());
+    }
+    Ok(parsed)
+}
+
+fn load_gateway_key_sha256() -> Result<[u8; 32], io::Error> {
     let invalid_hash = || {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            "GATEWAY_API_KEY_SHA256 must contain 64 hexadecimal characters",
+            "GATEWAY_API_KEY_SHA256 must contain 64 hexadecimal characters when SMS_PROVIDER=android",
         )
     };
-    let value = match env::var("GATEWAY_API_KEY_SHA256") {
-        Ok(value) => value,
-        Err(env::VarError::NotPresent) => return Ok(None),
-        Err(_) => return Err(invalid_hash()),
-    };
+    let value = env::var("GATEWAY_API_KEY_SHA256").map_err(|_| invalid_hash())?;
     let mut digest = [0; 32];
     hex::decode_to_slice(value, &mut digest).map_err(|_| invalid_hash())?;
-    Ok(Some(digest))
+    Ok(digest)
 }
 
 fn load_avatar_storage() -> Result<Option<AvatarStorageConfig>, io::Error> {
@@ -81,10 +158,10 @@ fn load_avatar_storage() -> Result<Option<AvatarStorageConfig>, io::Error> {
     };
 
     let public_base = parse_http_url(
-        &required_avatar_setting("AVATAR_PUBLIC_BASE_URL")?,
+        &required_setting("AVATAR_PUBLIC_BASE_URL")?,
         "AVATAR_PUBLIC_BASE_URL",
     )?;
-    let bucket = required_avatar_setting("AVATAR_S3_BUCKET")?;
+    let bucket = required_setting("AVATAR_S3_BUCKET")?;
     if bucket == "payra-presets" {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -97,17 +174,17 @@ fn load_avatar_storage() -> Result<Option<AvatarStorageConfig>, io::Error> {
         public_base,
         bucket,
         region: env::var("AVATAR_S3_REGION").unwrap_or_else(|_| "garage".to_owned()),
-        access_key: required_avatar_setting("AVATAR_S3_ACCESS_KEY_ID")?,
-        secret_key: required_avatar_setting("AVATAR_S3_SECRET_ACCESS_KEY")?,
+        access_key: required_setting("AVATAR_S3_ACCESS_KEY_ID")?,
+        secret_key: required_setting("AVATAR_S3_SECRET_ACCESS_KEY")?,
     }))
 }
 
-fn required_avatar_setting(name: &str) -> Result<String, io::Error> {
+fn required_setting(name: &str) -> Result<String, io::Error> {
     match env::var(name) {
         Ok(value) if !value.trim().is_empty() => Ok(value),
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("{name} is required for avatar storage"),
+            format!("{name} is required"),
         )),
     }
 }
