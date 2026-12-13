@@ -6,13 +6,13 @@
 
 # Payra
 
-Personal SMS scheduling for Bangladesh. Schedule messages ahead of time, send through an Android SIM gateway, and track statuses and analytics.
+Personal SMS scheduling for Bangladesh. Schedule messages ahead of time, deliver through a pluggable SMS provider (Android SIM gateway or outbound HTTP SMS API via `SMS_PROVIDER`), and track statuses and analytics.
 
 ## Repository
 
 - `ui/` — React, TypeScript, TanStack Start/Router/Query, BoardUI, Tailwind CSS (Bun)
-- `server/` — Rust/Axum API with SQLx and PostgreSQL 18
-- `server/src/bin/sms_scheduler/` — Queue watcher and credit-expiry scheduler
+- `server/` — Rust/Axum API (`payra`) and shared library facade (`src/lib.rs`) with SQLx and PostgreSQL 18
+- `server/src/bin/sms_scheduler/` — Queue watcher, HTTP provider dispatcher / Android notifier, stuck-attempt recovery, and credit-expiry scheduler
 - `android-gateway/` — Kotlin/Jetpack Compose SIM gateway app
 - `compose.yaml` — Local PostgreSQL 18 service
 

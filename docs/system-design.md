@@ -1,19 +1,21 @@
 # SMS scheduling SaaS system design
 
 Payra lets customers sign in with Google, save contacts, and schedule SMS in
-Bangladesh. A dedicated Android phone sends scheduled jobs through its SIM.
-Customers can browse their message history; buying credits through bKash or
-Nagad is planned.
+Bangladesh. Scheduled jobs are delivered through a pluggable SMS provider
+selected via `SMS_PROVIDER`—either a dedicated Android SIM gateway (`android`)
+or an outbound HTTP SMS API (`sms_bangladesh`). Customers can browse their
+message history; buying credits through bKash or Nagad is planned.
 
 See the [architecture](architecture.md) for the Axum modules, SQL transactions, deployment, and build milestones.
 
 ## Current implementation boundary
 
 Google sign-in, browser-key-bound sessions, and profile management are in use.
-The scheduling form saves account-scoped jobs. The Rust scheduler and Android
-gateway implement claiming, sending, result reporting, and eligible retries.
-An end-to-end send was verified on a real phone, including receipt of the SMS
-and acknowledgment of the gateway's report.
+The scheduling form saves account-scoped jobs. The Rust scheduler and pluggable
+provider layer implement Android pull delivery (`android`), parallel HTTP
+dispatch (`sms_bangladesh`) with 2-minute stuck-attempt crash recovery, result
+settlement, and eligible retries. An end-to-end send was verified on a real
+phone, including receipt of the SMS and acknowledgment of the gateway's report.
 
 **Messages** reads account-scoped jobs, 10 per page, with search, status and
 phone-prefix filters, sortable columns, and a details drawer. Failed, partially
@@ -118,9 +120,9 @@ commit in one PostgreSQL transaction.
 | --- | ---: | ---: |
 | Queue a job costing `n` parts | −n | +n |
 | Change the queued message cost by `d` parts | −d | +d |
-| Gateway reports `sent` | 0 | −n |
-| Queued job deleted or expired, or gateway reports final `failed`, `partial`, or `unknown` | +n while the original balance is active | −n |
-| Job is waiting for a retry or a gateway result | 0 | 0 |
+| Provider/gateway reports `sent` | 0 | −n |
+| Queued job deleted or expired, permanent rejection, or final `failed`, `partial`, or `unknown` | +n while the original balance is active | −n |
+| Job is waiting for a retry or a send result | 0 | 0 |
 
 For example, a 25-credit balance becomes 22 available and three reserved
 after scheduling three one-part messages. Deleting one before it sends leaves
@@ -148,19 +150,23 @@ are enabled for the live merchant account. [SSLCOMMERZ payment channels](https:/
 ```mermaid
 stateDiagram-v2
     [*] --> Queued: schedule saved
-    Queued --> Sending: Android claims a due job
-    Sending --> Queued: eligible first attempt, retry in 15 min
-    Sending --> Sent: all parts reported sent
-    Sending --> Failed: failure without another retry
-    Sending --> Partial: partial send without another retry
-    Sending --> Unknown: unknown outcome without another retry
+    Queued --> Sending: active provider claims due job
+    Sending --> Queued: retryable 1st attempt (failed/partial/unknown), retry in 15 min
+    Sending --> Sent: provider accepted or all SIM parts sent
+    Sending --> Failed: permanent rejection (0 retries) or final failure
+    Sending --> Partial: Android partial send without another retry
+    Sending --> Unknown: unknown outcome (or >2m crash recovery) without another retry
 ```
 
-`sent` means Android reported send success for every SMS part. Payra does not
-receive carrier delivery receipts. It allows two total attempts: a first
-`failed`, `partial`, or `unknown` result can queue one retry 15 minutes later
-if the retry fits inside the send window. Retrying a partial or unknown
-outcome can repeat SMS parts that already went out.
+`sent` means the HTTP provider accepted the SMS or Android reported send success
+for every SMS part. Payra does not receive carrier delivery receipts. Permanent
+HTTP rejections (`Rejected`, such as invalid number or message too long) stop
+immediately with `failed` and refund credits. For `failed`, `partial`, and
+`unknown` (including HTTP attempts stuck >2 minutes after a crash), Payra allows
+two total attempts—requeueing the first attempt 15 minutes later if it fits
+inside the six-hour `send_by` window, and refunding credits if it still does not
+succeed. Retrying a `partial` or `unknown` outcome prioritizes delivery over the
+small chance of repeating an SMS that already went out.
 
 The schema also allows `cancelled` and `expired`. The Messages API returns
 **Expired** for an overdue queued job at read time. That job stays `queued` in

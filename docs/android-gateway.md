@@ -35,8 +35,10 @@ one attempt after 15 minutes if the job's six-hour send window allows it.
 
 ## Local testing and release work
 
-Set `GATEWAY_API_KEY_SHA256` on Payra to the SHA-256 hex digest of the
-64-character hexadecimal key. Run the API and the
+Set `SMS_PROVIDER=android` and `GATEWAY_API_KEY_SHA256` on Payra (to the SHA-256
+hex digest of the 64-character hexadecimal key). When `SMS_PROVIDER` is set to
+an HTTP provider instead, the `/api/sms/gateway/*` routes are not mounted
+(`404`). Run the API and the
 [separate SMS scheduler](architecture.md#local-development) against the same
 database. In Android, enter the original key and a device-reachable API URL,
 select an in-service SIM, and start the gateway. The debug build accepts HTTP;

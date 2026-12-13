@@ -24,9 +24,9 @@
 | POST | `/api/sms/jobs` | Save one job per recipient and send time in a single transaction. |
 | PATCH | `/api/sms/jobs/{job_id}` | Edit the message or send time of an owned queued job. |
 | DELETE | `/api/sms/jobs/{job_id}` | Permanently remove an owned job and its attempt while it is not sending. |
-| WebSocket | `/api/sms/gateway/ws` | Authenticate the Android gateway and deliver `work_available` notices. |
-| POST | `/api/sms/gateway/jobs/claim` | Return the gateway’s outstanding assignment or claim one due SMS job. |
-| POST | `/api/sms/gateway/jobs/{job_id}/result` | Save the send outcome and acknowledge the reported attempt. |
+| WebSocket | `/api/sms/gateway/ws` | Mounted only when `SMS_PROVIDER=android`. Authenticates Android and delivers `work_available` notices. |
+| POST | `/api/sms/gateway/jobs/claim` | Mounted only when `SMS_PROVIDER=android`. Returns Android's outstanding assignment or claims one due SMS job. |
+| POST | `/api/sms/gateway/jobs/{job_id}/result` | Mounted only when `SMS_PROVIDER=android`. Saves Android's send outcome and acknowledges the reported attempt. |
 
 See [authentication and account profile](auth.md) for request bodies, responses, and authentication rules.
 
@@ -130,16 +130,21 @@ already on the list still returns `200` with the existing recipient.
 
 ### Android gateway
 
-The gateway sends `Authorization: Bearer <key>` on the WebSocket handshake
-and both HTTP calls. Payra checks it against `GATEWAY_API_KEY_SHA256` and
-returns `401` for a missing or incorrect key. The gateway routes return
-`503` when no digest is configured.
+The three `/api/sms/gateway/*` routes are mounted **only** when
+`SMS_PROVIDER=android` (with `GATEWAY_API_KEY_SHA256` required at startup). When
+`SMS_PROVIDER` selects an HTTP provider such as `sms_bangladesh`, these routes
+are not registered (`404 Not Found`) and no Android Postgres listener runs.
 
-`POST /api/sms/gateway/jobs/claim` uses the same gateway key. It returns `200 OK` with `{ id, attempt, to, text }` or `204 No Content` when no job qualifies. An outstanding assignment is returned with the same attempt number so the phone can recover a lost claim reply. A new claim picks the earliest due `next_attempt_at` within `send_by`, marks the job `sending`, and records its attempt before returning it.
+When enabled, the gateway sends `Authorization: Bearer <key>` on the WebSocket
+handshake and both HTTP calls. Payra verifies the SHA-256 digest in constant
+time against `GATEWAY_API_KEY_SHA256` and returns `401` for a missing or
+incorrect key.
+
+`POST /api/sms/gateway/jobs/claim` uses the same gateway key. It returns `200 OK` with `{ id, attempt, to, text }` or `204 No Content` when no job qualifies. An outstanding assignment for `provider_id = "android"` is returned with the same attempt number so the phone can recover a lost claim reply. A new claim picks the earliest due `next_attempt_at` within `send_by` (`FOR UPDATE SKIP LOCKED`), marks the job `sending`, and records its attempt tagged `provider_id = "android"` before returning it.
 
 `POST /api/sms/gateway/jobs/{job_id}/result` accepts `{ attempt, status }`. Status is `sent`, `failed`, `partial`, or `unknown`. Payra commits the result before returning `200 OK` with `{ id, attempt }`. A matching replay receives the same acknowledgment. If the job is gone, Payra returns the acknowledgment so the phone can clear its pending report. An existing job with no attempt gets `404`. A stale attempt or conflicting result gets `409`.
 
-Payra allows two total attempts. It requeues a failed, partial, or unknown first attempt for 15 minutes later if that time is before `send_by`. Requeueing and saving the outcome share a transaction that wakes the scheduler on commit. The next claim increments the attempt on the same row and clears the previous result.
+Payra allows two total attempts. It requeues a `failed`, `partial`, or `unknown` first attempt for 15 minutes later if that time is before `send_by`. Requeueing and saving the outcome share a row-locked transaction that wakes the scheduler on commit. The next claim increments the attempt on the same row and clears the previous result, `provider_ref`, and `provider_error`. *(For outbound HTTP providers, permanent rejections skip retries and settle immediately as `failed` with a credit refund.)*
 
 Retries reuse the original reservation. A final `sent` consumes it. A final
 `failed`, `partial`, or `unknown` releases it in the result transaction, and a
