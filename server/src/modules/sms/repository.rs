@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::Serialize;
 use sqlx::{
@@ -8,7 +10,7 @@ use uuid::Uuid;
 use super::jobs::{JOBS_PER_PAGE, JobList, JobSort, JobStatus, ListedJob};
 use crate::modules::auth::AccessIdentity;
 
-const SMS_GATEWAY_LOCK: i64 = i64::from_be_bytes(*b"smsclaim");
+const SMS_ANDROID_CLAIM_LOCK: i64 = i64::from_be_bytes(*b"smsclaim");
 const MAX_SAVED_RECIPIENTS: i64 = 30;
 const SEND_WINDOW_HOURS: i32 = 6;
 const ACTIVE_CREDIT_BALANCE_QUERY: &str =
@@ -60,14 +62,11 @@ impl FromRow<'_, PgRow> for SavedRecipient {
     }
 }
 
-#[derive(Serialize)]
 pub(super) struct ClaimedJob {
-    id: String,
-    attempt: i32,
-    #[serde(rename = "to")]
-    recipient_phone: String,
-    #[serde(rename = "text")]
-    message_text: String,
+    pub(super) id: Uuid,
+    pub(super) attempt: i32,
+    pub(super) recipient_phone: String,
+    pub(super) message_text: String,
 }
 
 impl FromRow<'_, PgRow> for ClaimedJob {
@@ -77,6 +76,20 @@ impl FromRow<'_, PgRow> for ClaimedJob {
             attempt: row.try_get("attempt")?,
             recipient_phone: row.try_get("recipient_phone")?,
             message_text: row.try_get("message_text")?,
+        })
+    }
+}
+
+pub(super) struct StuckAttempt {
+    pub(super) job_id: Uuid,
+    pub(super) attempt: i32,
+}
+
+impl FromRow<'_, PgRow> for StuckAttempt {
+    fn from_row(row: &PgRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            job_id: row.try_get("job_id")?,
+            attempt: row.try_get("attempt_number")?,
         })
     }
 }
@@ -503,23 +516,23 @@ pub(super) async fn delete_job(
     })
 }
 
-pub(super) async fn lock_gateway(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
-    // Claims and results serialize across API instances for the single gateway.
-    sqlx::query("SELECT pg_advisory_xact_lock($1)")
-        .bind(SMS_GATEWAY_LOCK)
-        .execute(connection)
-        .await?;
-    Ok(())
-}
-
-pub(super) async fn claim_job(pool: &PgPool) -> Result<Option<ClaimedJob>, sqlx::Error> {
+/// Replays an open attempt for `provider_id`, or claims the next due job one at a time.
+pub(super) async fn claim_job_for_android(
+    pool: &PgPool,
+    provider_id: &str,
+) -> Result<Option<ClaimedJob>, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    lock_gateway(&mut tx).await?;
+    // Serialize concurrent Android /claim retries so the second call replays
+    // the open attempt instead of hitting the Android unique index.
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(SMS_ANDROID_CLAIM_LOCK)
+        .execute(&mut *tx)
+        .await?;
 
     let job = sqlx::query_as(
         "WITH open_attempt AS (
              SELECT job_id, attempt_number FROM sms_attempts
-             WHERE result_status IS NULL
+             WHERE result_status IS NULL AND provider_id = $1
          ), claimed_job AS (
              UPDATE sms_jobs
              SET status = 'sending'
@@ -531,31 +544,124 @@ pub(super) async fn claim_job(pool: &PgPool) -> Result<Option<ClaimedJob>, sqlx:
                    AND NOT EXISTS (SELECT 1 FROM open_attempt)
                  ORDER BY next_attempt_at, id
                  LIMIT 1
-                 FOR UPDATE
+                 FOR UPDATE SKIP LOCKED
              )
              RETURNING id, recipient_phone, message_text
          ), recorded_attempt AS (
-             INSERT INTO sms_attempts AS attempt (job_id, attempt_number, claimed_at)
-             SELECT id, 1, statement_timestamp() FROM claimed_job
+             INSERT INTO sms_attempts AS attempt (job_id, attempt_number, provider_id, claimed_at)
+             SELECT id, 1, $1, statement_timestamp() FROM claimed_job
              ON CONFLICT (job_id) DO UPDATE
              SET attempt_number = attempt.attempt_number + 1,
+                 provider_id = EXCLUDED.provider_id,
+                 provider_ref = NULL,
+                 provider_error = NULL,
                  claimed_at = EXCLUDED.claimed_at,
                  result_status = NULL
              RETURNING job_id, attempt_number
          )
-         SELECT job.id::text, attempt.attempt_number AS attempt,
+         SELECT job.id, attempt.attempt_number AS attempt,
                 job.recipient_phone, job.message_text
          FROM open_attempt AS attempt
          JOIN sms_jobs AS job ON job.id = attempt.job_id
          UNION ALL
-         SELECT job.id::text, attempt.attempt_number, job.recipient_phone, job.message_text
+         SELECT job.id, attempt.attempt_number, job.recipient_phone, job.message_text
          FROM recorded_attempt AS attempt
          JOIN claimed_job AS job ON job.id = attempt.job_id",
     )
+    .bind(provider_id)
     .fetch_optional(&mut *tx)
     .await?;
     tx.commit().await?;
     Ok(job)
+}
+
+/// Claims up to `limit` due jobs in one atomic statement for parallel HTTP dispatch.
+pub(super) async fn claim_jobs_for_provider(
+    pool: &PgPool,
+    provider_id: &str,
+    limit: u32,
+) -> Result<Vec<ClaimedJob>, sqlx::Error> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+
+    sqlx::query_as(
+        "WITH due AS (
+             SELECT id FROM sms_jobs
+             WHERE status = 'queued'
+               AND next_attempt_at <= statement_timestamp()
+               AND send_by > statement_timestamp()
+             ORDER BY next_attempt_at, id
+             LIMIT $2
+             FOR UPDATE SKIP LOCKED
+         ), claimed_jobs AS (
+             UPDATE sms_jobs AS job
+             SET status = 'sending'
+             FROM due
+             WHERE job.id = due.id
+             RETURNING job.id, job.recipient_phone, job.message_text
+         ), recorded_attempts AS (
+             INSERT INTO sms_attempts AS attempt (job_id, attempt_number, provider_id, claimed_at)
+             SELECT id, 1, $1, statement_timestamp() FROM claimed_jobs
+             ON CONFLICT (job_id) DO UPDATE
+             SET attempt_number = attempt.attempt_number + 1,
+                 provider_id = EXCLUDED.provider_id,
+                 provider_ref = NULL,
+                 provider_error = NULL,
+                 claimed_at = EXCLUDED.claimed_at,
+                 result_status = NULL
+             RETURNING job_id, attempt_number
+         )
+         SELECT job.id, attempt.attempt_number AS attempt,
+                job.recipient_phone, job.message_text
+         FROM recorded_attempts AS attempt
+         JOIN claimed_jobs AS job ON job.id = attempt.job_id",
+    )
+    .bind(provider_id)
+    .bind(i64::from(limit))
+    .fetch_all(pool)
+    .await
+}
+
+/// Reports whether `provider_id` has an open Android attempt or any due queued job.
+pub(super) async fn has_android_claimable_work(
+    pool: &PgPool,
+    provider_id: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM sms_attempts
+             WHERE result_status IS NULL AND provider_id = $1
+         )
+         OR EXISTS (
+             SELECT 1 FROM sms_jobs
+             WHERE status = 'queued'
+               AND next_attempt_at <= statement_timestamp()
+               AND send_by > statement_timestamp()
+         )",
+    )
+    .bind(provider_id)
+    .fetch_one(pool)
+    .await
+}
+
+/// Finds open non-Android attempts that have exceeded `timeout` on PostgreSQL's clock.
+pub(super) async fn find_stuck_http_attempts(
+    pool: &PgPool,
+    timeout: Duration,
+) -> Result<Vec<StuckAttempt>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT job_id, attempt_number
+         FROM sms_attempts
+         WHERE result_status IS NULL
+           AND provider_id NOT LIKE 'android%'
+           AND claimed_at <= statement_timestamp() - make_interval(secs => $1)
+         ORDER BY claimed_at, job_id
+         LIMIT 100",
+    )
+    .bind(timeout.as_secs_f64())
+    .fetch_all(pool)
+    .await
 }
 
 pub(super) async fn notify_jobs_changed(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
