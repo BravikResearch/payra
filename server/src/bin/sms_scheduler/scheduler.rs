@@ -1,6 +1,9 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use chrono::{DateTime, Utc};
+use payra::sms_delivery::{
+    DeliveryBackend, SmsProvider, dispatch_due_jobs, recover_stuck_attempts,
+};
 use sqlx::{PgPool, postgres::PgListener};
 use tokio::{
     sync::watch,
@@ -9,6 +12,8 @@ use tokio::{
 
 const JOBS_CHANGED_CHANNEL: &str = "sms_jobs_changed";
 const RETRY_DELAY: Duration = Duration::from_secs(2);
+const STUCK_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(120);
+const STUCK_CHECK_INTERVAL: Duration = Duration::from_secs(60);
 
 struct QueueTimer {
     check_at: DateTime<Utc>,
@@ -23,16 +28,49 @@ impl QueueTimer {
             deadline: Instant::now() + (check_at - checked_at).to_std().unwrap_or_default(),
         }
     }
+
+    fn after(delay: Duration, checked_at: DateTime<Utc>) -> Self {
+        Self {
+            check_at: checked_at + chrono::TimeDelta::from_std(delay).unwrap_or_default(),
+            deadline: Instant::now() + delay,
+        }
+    }
 }
 
-pub(super) async fn run(pool: &PgPool) -> Result<(), watch::error::RecvError> {
+pub(super) async fn run(
+    pool: &PgPool,
+    backend: DeliveryBackend,
+) -> Result<(), watch::error::RecvError> {
     // A watch signal coalesces changes because each check reads the current queue.
-    let (wake, changes) = watch::channel(());
-    let expiry_changes = changes.clone();
-    tokio::select! {
-        () = listen(pool, wake) => Ok(()),
-        result = run_timer(pool, changes, "send", check_sends) => result,
-        result = run_timer(pool, expiry_changes, "expiry", check_expiry) => result,
+    let (wake, send_changes) = watch::channel(());
+    let expiry_changes = send_changes.clone();
+
+    match backend {
+        DeliveryBackend::Android => {
+            println!("SMS scheduler running in Android gateway mode.");
+            tokio::select! {
+                () = listen(pool, wake) => Ok(()),
+                result = run_timer(pool, send_changes, "send", check_android_sends) => result,
+                result = run_timer(pool, expiry_changes, "expiry", check_expiry) => result,
+            }
+        }
+        DeliveryBackend::SmsBangladesh {
+            provider,
+            max_concurrency,
+        } => {
+            println!(
+                "SMS scheduler running in HTTP provider mode ({}, max_concurrency={max_concurrency}).",
+                provider.id()
+            );
+            tokio::select! {
+                () = listen(pool, wake) => Ok(()),
+                () = run_stuck_recovery(pool) => Ok(()),
+                result = run_timer(pool, send_changes, "send", async |pool: &PgPool| {
+                    check_http_sends(pool, &provider, max_concurrency).await
+                }) => result,
+                result = run_timer(pool, expiry_changes, "expiry", check_expiry) => result,
+            }
+        }
     }
 }
 
@@ -57,6 +95,21 @@ async fn listen_for_changes(pool: &PgPool, wake: &watch::Sender<()>) -> Result<(
             println!("SMS scheduler listener reconnected. Rechecking the queue.");
         }
         wake.send_replace(());
+    }
+}
+
+async fn run_stuck_recovery(pool: &PgPool) {
+    loop {
+        match recover_stuck_attempts(pool, STUCK_ATTEMPT_TIMEOUT).await {
+            Ok(0) => {}
+            Ok(recovered) => {
+                println!("SMS scheduler recovered {recovered} stuck HTTP attempt(s).");
+            }
+            Err(error) => {
+                eprintln!("SMS scheduler stuck-attempt recovery failed: {error}.");
+            }
+        }
+        sleep(STUCK_CHECK_INTERVAL).await;
     }
 }
 
@@ -99,7 +152,7 @@ async fn run_timer(
     }
 }
 
-async fn check_sends(pool: &PgPool) -> Result<Option<QueueTimer>, sqlx::Error> {
+async fn check_android_sends(pool: &PgPool) -> Result<Option<QueueTimer>, sqlx::Error> {
     let (has_due_jobs, next_attempt_at, checked_at): (bool, Option<DateTime<Utc>>, DateTime<Utc>) =
         sqlx::query_as(
             "SELECT EXISTS (
@@ -126,6 +179,40 @@ async fn check_sends(pool: &PgPool) -> Result<Option<QueueTimer>, sqlx::Error> {
     }
 
     Ok(timer)
+}
+
+async fn check_http_sends<P: SmsProvider + 'static>(
+    pool: &PgPool,
+    provider: &Arc<P>,
+    max_concurrency: u32,
+) -> Result<Option<QueueTimer>, sqlx::Error> {
+    let dispatched = dispatch_due_jobs(pool, provider, max_concurrency).await?;
+    if dispatched > 0 {
+        println!(
+            "SMS scheduler dispatched {dispatched} job(s) via {}.",
+            provider.id()
+        );
+    }
+
+    let (next_attempt_at, checked_at): (Option<DateTime<Utc>>, DateTime<Utc>) = sqlx::query_as(
+        "SELECT (
+             SELECT next_attempt_at FROM sms_jobs
+             WHERE status = 'queued' AND send_by > statement_timestamp()
+             ORDER BY next_attempt_at, id
+             LIMIT 1
+         ), statement_timestamp()",
+    )
+    .fetch_one(pool)
+    .await?;
+
+    Ok(next_attempt_at.map(|time| {
+        if time <= checked_at {
+            // A concurrent row lock may have skipped a due job; retry briefly instead of spinning.
+            QueueTimer::after(RETRY_DELAY, checked_at)
+        } else {
+            QueueTimer::at(time, checked_at)
+        }
+    }))
 }
 
 async fn check_expiry(pool: &PgPool) -> Result<Option<QueueTimer>, sqlx::Error> {

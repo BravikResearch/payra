@@ -26,14 +26,18 @@ Implemented:
   entry. Profile and contact data load independently after entry.
 - **Schedule SMS** uses account-scoped saved contacts and persists one queued
   job per recipient and send time. Each account can save up to 30 contacts.
-- A separate Rust scheduler wakes the Android gateway when an SMS is due.
-  Android claims one job, sends it through the selected SIM, reports the result,
-  and waits for Payra's acknowledgment before taking another job.
+- Pluggable SMS delivery switched explicitly via `SMS_PROVIDER` (`android` or
+  `sms_bangladesh`). In `android` mode, `sms_scheduler` wakes the Android
+  gateway (`NOTIFY sms_work_available`) and Android claims one job at a time
+  through its SIM. In `sms_bangladesh` mode, Android routes are not mounted
+  (`404`), no Android listener or ping runs, and `sms_scheduler` claims due jobs
+  in parallel (`FOR UPDATE SKIP LOCKED`), dispatches concurrently up to
+  `SMS_MAX_CONCURRENCY`, and sweeps stuck HTTP attempts (>2 min) every 60s.
 - **Messages** reads account-scoped history with server-side search, filters,
   sorting, and pagination. It supports queued edits, individual and bulk
   deletion, and starting a new draft from an eligible job.
 - PostgreSQL 18 Compose service and migrations for accounts, sessions, profiles,
-  SMS recipients, jobs, and send attempts.
+  SMS recipients, jobs, provider-aware send attempts, and credits.
 
 Deferred:
 
@@ -65,7 +69,7 @@ docker compose up -d db
 
 | File | Local settings |
 | --- | --- |
-| `server/.env` | Example `DATABASE_URL`, `BIND_ADDR=127.0.0.1:8000`, `UI_ORIGIN=http://localhost:3000`, `API_ORIGIN=http://localhost:8000`, required `MEDIA_BASE_URL`, Google client ID/secret, distinct access/refresh JWT secrets, and optional `GATEWAY_API_KEY_SHA256` for Android. |
+| `server/.env` | Example `DATABASE_URL`, `BIND_ADDR=127.0.0.1:8000`, `UI_ORIGIN=http://localhost:3000`, `API_ORIGIN=http://localhost:8000`, required `MEDIA_BASE_URL`, Google client ID/secret, distinct access/refresh JWT secrets, required `SMS_PROVIDER` (`android` or `sms_bangladesh`), `GATEWAY_API_KEY_SHA256` (required when `SMS_PROVIDER=android`), or `SMS_BANGLADESH_URL`/`USER`/`PASSWORD`/`FROM` and optional `SMS_MAX_CONCURRENCY` (default `5`, when `SMS_PROVIDER=sms_bangladesh`). |
 | `ui/.env` | The same public client ID as `VITE_GOOGLE_CLIENT_ID`; `VITE_API_URL=http://localhost:8000`. |
 
 Generate each JWT secret independently, for example with `openssl rand -base64 32`,
@@ -113,15 +117,21 @@ cargo run
 or 503 when the two-second check fails/times out.
 
 For SMS sending, run the scheduler separately from `server/` against the same
-`DATABASE_URL`:
+`DATABASE_URL` and `SMS_PROVIDER`:
 
 ```bash
 cargo run --bin sms_scheduler
 ```
 
-Run the API with the gateway key digest configured and give the phone a reachable
-API URL; the default loopback bind is for local browser access. See
-[gateway setup and testing](android-gateway.md#local-testing-and-release-work).
+Each binary only loads the credentials its active mode uses: when
+`SMS_PROVIDER=android`, `payra` requires `GATEWAY_API_KEY_SHA256` and mounts
+`/api/sms/gateway/*` (give the phone a reachable API URL; the default loopback
+bind is for local browser access—see
+[gateway setup and testing](android-gateway.md#local-testing-and-release-work)),
+while `sms_scheduler` needs no gateway or HTTP provider credentials. When
+`SMS_PROVIDER=sms_bangladesh`, `payra` leaves `/api/sms/gateway/*` unmounted
+(`404`) and needs no SMS Bangladesh credentials, while `sms_scheduler` loads
+`SMS_BANGLADESH_*` and `SMS_MAX_CONCURRENCY`.
 
 In another terminal, from `ui/`:
 
@@ -147,14 +157,15 @@ them on localhost. Production requires public HTTPS origins.
 
 ```text
 server/
-├── migrations/                 Accounts, sessions, profiles, recipients, jobs, attempts
+├── migrations/                 Accounts, sessions, profiles, recipients, jobs, attempts, credits
 └── src/
-    ├── main.rs                 Environment, Tokio, API startup, API origin
-    ├── config.rs               Required settings and optional avatar/gateway settings
+    ├── main.rs                 Loads .env, boots Tokio, calls payra::serve()
+    ├── lib.rs                  Library facade: serve() and sms_delivery exports for sms_scheduler
+    ├── config.rs               API settings and SMS_PROVIDER / DeliveryBackend loader
     ├── db.rs                   Shared SQLx pool
     ├── router.rs               Public/protected groups and CORS
     ├── state.rs                Shared state and pool extraction
-    ├── bin/sms_scheduler/      Separate process for queue timing and work notices
+    ├── bin/sms_scheduler/      Separate worker: queue watcher, HTTP dispatch / Android notify, stuck-attempt recovery, expiry
     └── modules/
         ├── mod.rs
         ├── auth/
@@ -184,15 +195,20 @@ server/
             ├── routes.rs       Browser scheduling and recipient route registration
             ├── jobs.rs         Browser job history, edits, and deletion
             ├── recipients.rs   Saved contact CRUD and validation
-            ├── repository.rs   Account-scoped writes, claims, and queue notification
-            ├── gateway.rs      Gateway authentication, WebSocket, claim and result routes
-            ├── results.rs      Attempt acknowledgment and retry policy
+            ├── repository.rs   Account-scoped writes, Android/HTTP claims, stuck-attempt query, and NOTIFY
+            ├── results.rs      Row-locked result settlement, retry/refund policy, and recover_stuck_attempts()
             ├── scheduling.rs   Shared message and time validation
-            └── ...             Phone normalization and SMS part counting
+            ├── providers/
+            │   ├── mod.rs            SmsMessage, DeliveryOutcome, and SmsProvider trait
+            │   ├── android.rs        Android gateway auth, WebSocket relay, /claim and /result routes
+            │   ├── dispatcher.rs     Parallel JoinSet HTTP batch dispatcher (dispatch_due_jobs)
+            │   └── sms_bangladesh.rs SMS Bangladesh HTTP adapter (5s connect / 15s request timeouts)
+            └── ...             Analytics, credits, phone normalization, and SMS part counting
 ```
 
-`main.rs` supplies the pool, Google verifier, token signer, origins, media base
-URL, and optional avatar storage through `AppState`. The auth proof verifier combines the API
+`lib.rs::serve()` supplies the pool, Google verifier, token signer, origins, media base
+URL, and optional avatar storage through `AppState`, and merges
+`providers::android::routes` only when `SMS_PROVIDER=android`. The auth proof verifier combines the API
 origin with its purpose-specific refresh, logout, or deletion path. Access
 middleware receives only the signer, not the database pool. Profile reads,
 name/cover edits, and avatar uploads do not check the session table. Preparing
@@ -359,7 +375,7 @@ are stored.
 | --- | --- |
 | `sms_recipients` | Saved contacts with a normalized Bangladeshi mobile number, optional name, and unique `(account_id, phone)`. Recipient writes lock the account before the session and serialize the 30-contact cap check. |
 | `sms_jobs` | One SMS per recipient and scheduled instant, scoped to the owning account. Stores the phone and text, scheduled `send_at`, current `next_attempt_at`, six-hour `send_by`, and current status. The list looks up the current contact name by account and stored phone number. |
-| `sms_attempts` | One current or latest attempt row per job: attempt number, claim time, and optional result. A partial unique index permits only one open claim across the queue. A new attempt replaces the previous attempt details. |
+| `sms_attempts` | One current or latest attempt row per job: `attempt_number`, `provider_id`, optional `provider_ref` and sanitized `provider_error`, `claimed_at`, and optional `result_status`. An Android-only partial unique index (`sms_attempts_one_open_android_claim_idx` on `(provider_id) WHERE result_status IS NULL AND provider_id LIKE 'android%'`) enforces one open claim per Android device while letting HTTP providers run in parallel. A retry updates the same row and clears prior `provider_ref`, `provider_error`, and `result_status`. |
 | `sms_credit_balances` | Available and reserved credits for an account and expiry date. Each credit-backed job records the balance that funded it and the credits it still holds. |
 
 1. **Save.** `POST /api/sms/jobs` verifies the account's selected recipients and
@@ -367,25 +383,37 @@ are stored.
    transaction publishes `sms_jobs_changed` on commit. Initially
    `next_attempt_at` equals `send_at`.
 2. **Wake.** `sms_scheduler` listens for `sms_jobs_changed` and wakes both the
-   send task and the expiry task. Each task has its own timer and checks the
-   queue on startup and reconnect. When work is due, the send task publishes
-   `sms_work_available`.
-   Axum relays a `work_available` notice over the gateway WebSocket. A notice
-   does not change job status. Axum also checks for work or an outstanding
-   assignment when the phone connects. The scheduler expires queued jobs at
-   `send_by` and settles their held credits even while the phone is offline.
-3. **Claim and send.** The gateway HTTP claim transaction returns the existing
-   open assignment or claims the earliest eligible job within its send window,
-   marks it `sending`, and records the attempt. Claims and results are
-   serialized for the single gateway with a PostgreSQL advisory transaction
-   lock. Android saves the claim in Room before sending through the configured SIM.
-4. **Report.** Axum commits the outcome before returning an acknowledgment for
-   the matching job and attempt. Android keeps the pending report until that
-   acknowledgment arrives. A matching report replay returns the same
-   acknowledgment while the attempt is current. If a first `failed`, `partial`,
-   or `unknown` result can retry within `send_by`, the transaction returns the
-   job to `queued`, updates `next_attempt_at`, and wakes the scheduler. A
-   terminal result settles the reservation in the same transaction.
+   send task and the expiry task. Each task has its own Postgres-clock timer and
+   checks the queue on startup and reconnect. The expiry task expires queued
+   jobs past `send_by` and refunds held credits regardless of active provider.
+3. **Claim and send (mode-specific).**
+   - **`SMS_PROVIDER=sms_bangladesh` (HTTP mode):** When due jobs exist,
+     `check_http_sends` calls `dispatch_due_jobs()`, which claims up to
+     `SMS_MAX_CONCURRENCY` due jobs in one atomic query (`FOR UPDATE SKIP LOCKED`,
+     no global lock), spawns one Tokio task per SMS in a `JoinSet`, sends each
+     full message through `SmsBangladeshProvider` (5s connect / 15s total
+     timeout), and settles each result independently. No Android `NOTIFY` or
+     WebSocket runs.
+   - **`SMS_PROVIDER=android` (Android mode):** When work is due,
+     `check_android_sends` publishes `sms_work_available`. `providers/android.rs`
+     relays `{"type":"work_available"}` over `/api/sms/gateway/ws` (and checks
+     `has_android_claimable_work` on connect). Android calls `/jobs/claim`,
+     which uses an Android-only advisory transaction lock to replay any open
+     attempt for `"android"` or claim one due job (`FOR UPDATE SKIP LOCKED`),
+     then saves it in Room before sending via SIM.
+4. **Settle and recover.** `results::record_result()` locks only the target job
+   row (`FOR UPDATE OF job`)—no global lock—so parallel HTTP results settle
+   concurrently. It saves `result_status`, `provider_ref`, and `provider_error`:
+   - `Sent` consumes reserved credits.
+   - `Rejected` (permanent HTTP error such as invalid number or message too long)
+     uses **0 retries**, marks `failed`, and refunds reserved credits immediately.
+   - `Failed`, `Unknown`, and Android `Partial` requeue **once** for 15 minutes
+     later (`MAX_ATTEMPTS = 2`) if within `send_by` and wake the scheduler via
+     `NOTIFY sms_jobs_changed`; otherwise they finalize and refund credits.
+   - In HTTP mode only, `run_stuck_recovery` runs on startup and every 60 seconds
+     to find open non-Android attempts (`provider_id NOT LIKE 'android%'`) older
+     than 2 minutes and settle them through `record_result()` as `Unknown`
+     (`provider_error = "attempt_timed_out"`).
 
 Browser edits and deletes check the live session and ownership in the same
 transaction that locks the job. An edit applies only while it is queued and

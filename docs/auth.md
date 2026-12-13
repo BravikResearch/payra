@@ -404,7 +404,7 @@ LIMIT 5;
 
 - Backend: `server/src/modules/auth/` owns Google exchange, tokens, cookies,
   middleware, proofs, refresh/logout, and account/session SQL.
-  `server/src/main.rs` parses the configured API origin; `auth/proof.rs` derives
+  `server/src/lib.rs` parses the configured API origin; `auth/proof.rs` derives
   expected URLs from that origin and the proof purpose. `server/src/router.rs`
   registers the access-protected `modules/profile/` routes.
 - Frontend: `modules/auth/` owns login, key storage/proofs, refresh/logout,
