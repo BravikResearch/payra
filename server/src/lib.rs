@@ -55,6 +55,7 @@ pub async fn serve() -> Result<(), Box<dyn Error>> {
         api_origin,
         media_base_url: settings.media_base_url,
         avatar_storage,
+        beta_restricted: settings.beta_restricted,
     };
     let mut app = router::build(state).merge(mcp);
     if let Some(gateway) = android_gateway {

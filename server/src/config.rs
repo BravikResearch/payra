@@ -31,6 +31,7 @@ pub(crate) struct Config {
     pub(crate) google_client_secret: String,
     pub(crate) access_jwt_secret: String,
     pub(crate) refresh_jwt_secret: String,
+    pub(crate) beta_restricted: bool,
     pub(crate) android_gateway_key_sha256: Option<[u8; 32]>,
 }
 
@@ -60,6 +61,7 @@ pub(crate) fn load() -> Result<Config, Box<dyn Error>> {
         google_client_secret: env::var("GOOGLE_CLIENT_SECRET")?,
         access_jwt_secret: env::var("ACCESS_JWT_SECRET")?,
         refresh_jwt_secret: env::var("REFRESH_JWT_SECRET")?,
+        beta_restricted: load_beta_restricted()?,
         android_gateway_key_sha256,
     };
     if let Some(storage) = &settings.avatar_storage
@@ -99,6 +101,18 @@ pub fn load_delivery_backend() -> Result<DeliveryBackend, Box<dyn Error>> {
                 max_concurrency,
             })
         }
+    }
+}
+
+fn load_beta_restricted() -> Result<bool, io::Error> {
+    match env::var("BETA_RESTRICTED") {
+        Ok(value) if value.trim().eq_ignore_ascii_case("true") => Ok(true),
+        Ok(value) if value.trim().eq_ignore_ascii_case("false") => Ok(false),
+        Err(env::VarError::NotPresent) => Ok(false),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "BETA_RESTRICTED must be \"true\" or \"false\"",
+        )),
     }
 }
 

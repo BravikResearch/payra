@@ -17,6 +17,7 @@ pub(crate) struct AppState {
     pub(crate) api_origin: Url,
     pub(crate) media_base_url: Url,
     pub(crate) avatar_storage: Option<Arc<AvatarStorage>>,
+    pub(crate) beta_restricted: bool,
 }
 
 impl FromRef<AppState> for PgPool {
