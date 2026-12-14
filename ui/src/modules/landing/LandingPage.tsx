@@ -2,17 +2,21 @@ import {
 	RiGithubLine,
 	RiInstagramLine,
 	RiLoginCircleLine,
+	RiMailSendLine,
+	RiSparklingLine,
 	RiTwitterXLine,
 } from "@remixicon/react";
 import { useNavigate } from "@tanstack/react-router";
-import type { MouseEvent } from "react";
+import { type MouseEvent, useState } from "react";
 import { ThemeToggle } from "@/components/application/theme/theme-toggle";
 import { Chip } from "@/components/base/badges/chip";
-import { ButtonLink } from "@/components/base/buttons/button";
+import { Button, ButtonLink } from "@/components/base/buttons/button";
 import { Divider } from "@/components/base/divider/divider";
 import { DirectionProvider } from "@/components/foundations/direction/direction";
+import { BetaWaitlistModal } from "@/modules/beta/BetaWaitlistModal";
 import { PayraLogo } from "@/shared/components/PayraLogo";
 import { HowItWorksBento } from "./HowItWorksBento";
+import { McpShowcase } from "./McpShowcase";
 import { SchedulePreview } from "./SchedulePreview";
 import "./landing.css";
 
@@ -22,6 +26,7 @@ const navLinkClass =
 /** Public introduction to Payra and a sample of the scheduler. */
 export function LandingPage() {
 	const navigate = useNavigate();
+	const [waitlistOpen, setWaitlistOpen] = useState(false);
 
 	function handleRouteClick(to: "/" | "/login") {
 		return (event: MouseEvent<HTMLAnchorElement>) => {
@@ -66,6 +71,9 @@ export function LandingPage() {
 							<a href="#how-it-works" className={navLinkClass}>
 								How it works
 							</a>
+							<a href="#mcp" className={navLinkClass}>
+								MCP
+							</a>
 						</nav>
 						<div className="flex shrink-0 items-center gap-2 justify-self-end">
 							<ButtonLink
@@ -106,20 +114,40 @@ export function LandingPage() {
 							<br />
 							<span className="text-status-blue-text">Send right on time.</span>
 						</h1>
+						<a
+							href="#mcp"
+							className="inline-flex items-center gap-1.5 rounded-full border border-border-button-default bg-background-secondary-default/80 px-3.5 py-1 text-caption-1-medium text-text-secondary no-underline transition-colors hover:border-border-button-hover hover:text-text-primary hover:no-underline"
+						>
+							<RiSparklingLine
+								aria-hidden
+								className="size-3.5 shrink-0 text-status-blue-text"
+							/>
+							<span>Built-in MCP · Works with any AI agent</span>
+						</a>
 						<p className="max-w-lg text-pretty text-headline-regular text-text-primary/75">
-							Schedule birthday wishes, reminders, and check-ins to send at the
-							right moment. Made for personal SMS in Bangladesh.
+							Schedule birthday wishes, reminders, and check-ins from the web or
+							your AI assistant. Made for personal SMS in Bangladesh.
 						</p>
 						<div className="flex flex-wrap items-center justify-center gap-2.5">
 							<ButtonLink href="/login" onClick={handleRouteClick("/login")}>
 								Get Started
 							</ButtonLink>
+							<Button
+								type="button"
+								variant="secondary"
+								leadingIcon={RiMailSendLine}
+								onClick={() => setWaitlistOpen(true)}
+							>
+								Request beta access
+							</Button>
 						</div>
 					</section>
 
 					<SchedulePreview />
 
 					<HowItWorksBento />
+
+					<McpShowcase />
 				</main>
 
 				<footer className="mt-14 border-t border-separator-border bg-background-secondary-default/40 sm:mt-20">
@@ -153,6 +181,9 @@ export function LandingPage() {
 									</a>
 									<a href="#how-it-works" className={navLinkClass}>
 										How it works
+									</a>
+									<a href="#mcp" className={navLinkClass}>
+										MCP
 									</a>
 									<a
 										href="/login"
@@ -209,6 +240,11 @@ export function LandingPage() {
 						</div>
 					</div>
 				</footer>
+
+				<BetaWaitlistModal
+					isOpen={waitlistOpen}
+					onOpenChange={setWaitlistOpen}
+				/>
 			</div>
 		</DirectionProvider>
 	);

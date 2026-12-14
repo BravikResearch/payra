@@ -21,18 +21,19 @@ import { ScheduleMessageForm } from "@/modules/messages/ScheduleMessagePage";
 import { SCHEDULE_TIME_ZONE } from "@/modules/messages/schedule-time-zone";
 import { SmsRequestContext } from "@/modules/messages/sms-request";
 import { PayraLogo } from "@/shared/components/PayraLogo";
+import { DemoConnectAiPreview } from "./DemoConnectAiPreview";
 import { createDemoSmsWorkspace } from "./demo-sms-workspace";
 
 const demoSession = "landing-demo";
 const scheduleView = "/messages/new";
 const messagesView = "/messages";
+const connectAiView = "/connect-ai";
 const analyticsView = "/analytics";
-const demoNavigation = sidebarNavigation
-	.filter(
-		({ key }) =>
-			key === scheduleView || key === messagesView || key === analyticsView,
-	)
-	.map(({ key, label, icon }) => ({ key, label, icon }));
+const demoOrder = [scheduleView, messagesView, connectAiView, analyticsView];
+const demoNavigation = demoOrder.flatMap((key) => {
+	const item = sidebarNavigation.find((entry) => entry.key === key);
+	return item ? [{ key: item.key, label: item.label, icon: item.icon }] : [];
+});
 const expiryFormat = new Intl.DateTimeFormat("en", {
 	dateStyle: "medium",
 	timeZone: SCHEDULE_TIME_ZONE,
@@ -129,7 +130,13 @@ function PreviewWorkspace({
 	);
 
 	function changeView(next: string) {
-		if (next !== scheduleView && next !== messagesView) return;
+		if (
+			next !== scheduleView &&
+			next !== messagesView &&
+			next !== connectAiView
+		) {
+			return;
+		}
 		setRescheduleJobId(undefined);
 		setView(next);
 	}
@@ -206,6 +213,8 @@ function PreviewWorkspace({
 							recipientPageSize={5}
 							className={compactPageClass}
 						/>
+					) : view === connectAiView ? (
+						<DemoConnectAiPreview className={compactPageClass} />
 					) : (
 						<MessagesList
 							sessionId={demoSession}
