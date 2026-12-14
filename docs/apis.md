@@ -5,9 +5,10 @@
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/health` | Check PostgreSQL connectivity. Returns `200` when reachable and `503` otherwise. |
-| POST | `/api/auth/google` | Sign in with a Google authorization code and a browser public key. Sets session cookies and returns session metadata. |
+| POST | `/api/auth/google` | Sign in with a Google authorization code and a browser public key. Checks `beta_access` when `BETA_RESTRICTED=true`, sets session cookies, and returns session metadata. |
 | POST | `/api/auth/refresh` | Verify the signed browser proof, rotate session cookies, and return updated session metadata. |
 | POST | `/api/auth/logout` | Verify the signed browser proof, end the current login, and clear its cookies. |
+| POST | `/api/beta/waitlist` | Public beta access request (`{ email, name?, note? }`). Upserts a `pending` row in `beta_access` without mutating approved/rejected entries. |
 | GET | `/api/profile` | Return the signed-in account’s profile. |
 | PATCH | `/api/profile` | Update the account name, cover preset, or both. Returns the saved profile. |
 | GET | `/api/profile/covers` | List the available cover presets. |
@@ -77,7 +78,7 @@ parameters return `400 invalid_sms_jobs_query`; a database failure returns
 `POST /api/sms/jobs` accepts `{ message, recipient_ids, send_times }`. The
 message must be nonblank and fit within five encoded SMS parts. Recipient IDs
 must be unique and belong to the signed-in account. Supply one to five RFC 3339
-timestamps in distinct minutes, at least 10 minutes ahead at minute precision.
+timestamps in distinct minutes, at least 2 minutes ahead at minute precision.
 Payra copies each contact's current number into the jobs and saves one job per
 recipient and send time. Each job reserves one credit per encoded SMS part.
 Payra locks the active credit balance, checks that every send time is before its
@@ -92,7 +93,7 @@ passes the balance expiry.
 
 `PATCH /api/sms/jobs/{job_id}` accepts `message`, `send_at`, or both. The job
 must still be queued and within its send window. The message follows the same
-five-part limit as scheduling. A new send time must be at least 10 minutes ahead
+five-part limit as scheduling. A new send time must be at least 2 minutes ahead
 at minute precision. It becomes both `send_at` and `next_attempt_at`, with
 `send_by` six hours later. The scheduler is notified on commit when the time
 changes. The recipient and any existing attempt are retained. A reserved job
@@ -181,7 +182,7 @@ read the error code and recover.
 | `list_contacts` | Read | Lists saved `{ id, phone, name }` contacts for the account. |
 | `save_contact` | Write | Saves a Bangladesh mobile number (`phone`, optional `name`) or returns the existing contact. |
 | `list_messages` | Read | Paginated messages with optional `page`, `q`, `status`, `prefix`, and `sort`. |
-| `schedule_sms` | Write | Schedules `message` to saved `recipient_ids` at 1–5 future UTC `send_times` (saved contacts only; 5-part max, 10-min lead, atomic credit reservation). |
+| `schedule_sms` | Write | Schedules `message` to saved `recipient_ids` at 1–5 future UTC `send_times` (saved contacts only; 5-part max, 2-min lead, atomic credit reservation). |
 | `edit_sms` | Write | Updates `message` and/or `send_at` on an owned queued `job_id`. |
 | `delete_sms` | Write | Deletes an owned non-sending `job_id` and refunds reserved credits if queued. |
 
@@ -189,8 +190,9 @@ read the error code and recover.
 
 The three `/api/sms/gateway/*` routes are mounted **only** when
 `SMS_PROVIDER=android` (with `GATEWAY_API_KEY_SHA256` required at startup). When
-`SMS_PROVIDER` selects an HTTP provider such as `sms_bangladesh`, these routes
-are not registered (`404 Not Found`) and no Android Postgres listener runs.
+`SMS_PROVIDER` selects an outbound HTTP provider (to be added once provider API
+access is approved), these routes are not registered (`404 Not Found`) and no
+Android Postgres listener runs.
 
 When enabled, the gateway sends `Authorization: Bearer <key>` on the WebSocket
 handshake and both HTTP calls. Payra verifies the SHA-256 digest in constant

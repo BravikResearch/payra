@@ -26,16 +26,19 @@ Implemented:
   entry. Profile and contact data load independently after entry.
 - **Schedule SMS** uses account-scoped saved contacts and persists one queued
   job per recipient and send time. Each account can save up to 30 contacts.
-- Pluggable SMS delivery switched explicitly via `SMS_PROVIDER` (`android` or
-  `sms_bangladesh`). In `android` mode, `sms_scheduler` wakes the Android
+- Pluggable SMS delivery switched explicitly via `SMS_PROVIDER` (currently
+  `android`, with the `SmsProvider` trait, parallel `JoinSet` HTTP dispatcher,
+  and 2-minute stuck-attempt recovery ready to wire once HTTP provider API
+  access is approved). In `android` mode, `sms_scheduler` wakes the Android
   gateway (`NOTIFY sms_work_available`) and Android claims one job at a time
-  through its SIM. In `sms_bangladesh` mode, Android routes are not mounted
-  (`404`), no Android listener or ping runs, and `sms_scheduler` claims due jobs
-  in parallel (`FOR UPDATE SKIP LOCKED`), dispatches concurrently up to
-  `SMS_MAX_CONCURRENCY`, and sweeps stuck HTTP attempts (>2 min) every 60s.
+  through its SIM.
 - **Messages** reads account-scoped history with server-side search, filters,
   sorting, and pagination. It supports queued edits, individual and bulk
   deletion, and starting a new draft from an eligible job.
+- **Private beta allowlist & waitlist** (`beta_access` table, toggled via
+  `BETA_RESTRICTED=true`): `POST /api/auth/google` blocks unapproved emails
+  with `403 beta_access_required` before creating an account, and
+  `POST /api/beta/waitlist` records access requests from `/` and `/login`.
 - **Connect with AI** (`/connect-ai`) lets users create, copy once, and revoke
   named Personal Access Tokens (`api_tokens`, up to 10 active keys per account)
   and provides a copy-ready MCP setup snippet.
@@ -45,7 +48,8 @@ Implemented:
   `list_messages`, `schedule_sms`, `edit_sms`, `delete_sms`) that call the
   shared `modules/sms/` service functions directly under the token's account.
 - PostgreSQL 18 Compose service and migrations for accounts, sessions, profiles,
-  SMS recipients, jobs, provider-aware send attempts, credits, and API tokens.
+  SMS recipients, jobs, provider-aware send attempts, credits, API tokens, and
+  beta access.
 
 Deferred:
 
@@ -77,7 +81,7 @@ docker compose up -d db
 
 | File | Local settings |
 | --- | --- |
-| `server/.env` | Example `DATABASE_URL`, `BIND_ADDR=127.0.0.1:8000`, `UI_ORIGIN=http://localhost:3000`, `API_ORIGIN=http://localhost:8000`, required `MEDIA_BASE_URL`, Google client ID/secret, distinct access/refresh JWT secrets, required `SMS_PROVIDER` (`android` or `sms_bangladesh`), `GATEWAY_API_KEY_SHA256` (required when `SMS_PROVIDER=android`), or `SMS_BANGLADESH_URL`/`USER`/`PASSWORD`/`FROM` and optional `SMS_MAX_CONCURRENCY` (default `5`, when `SMS_PROVIDER=sms_bangladesh`). |
+| `server/.env` | Example `DATABASE_URL`, `BIND_ADDR=127.0.0.1:8000`, `UI_ORIGIN=http://localhost:3000`, `API_ORIGIN=http://localhost:8000`, required `MEDIA_BASE_URL`, Google client ID/secret, distinct access/refresh JWT secrets, optional `BETA_RESTRICTED` (`true`/`false`, default `false`), required `SMS_PROVIDER` (`android`), and `GATEWAY_API_KEY_SHA256` (required when `SMS_PROVIDER=android`). |
 | `ui/.env` | The same public client ID as `VITE_GOOGLE_CLIENT_ID`; `VITE_API_URL=http://localhost:8000`. |
 
 Generate each JWT secret independently, for example with `openssl rand -base64 32`,
@@ -136,10 +140,12 @@ Each binary only loads the credentials its active mode uses: when
 `/api/sms/gateway/*` (give the phone a reachable API URL; the default loopback
 bind is for local browser access—see
 [gateway setup and testing](android-gateway.md#local-testing-and-release-work)),
-while `sms_scheduler` needs no gateway or HTTP provider credentials. When
-`SMS_PROVIDER=sms_bangladesh`, `payra` leaves `/api/sms/gateway/*` unmounted
-(`404`) and needs no SMS Bangladesh credentials, while `sms_scheduler` loads
-`SMS_BANGLADESH_*` and `SMS_MAX_CONCURRENCY`.
+while `sms_scheduler` needs no gateway credentials. Outbound HTTP SMS providers
+will be added to `SMS_PROVIDER` once provider API access is approved.
+
+For convenience on Linux with Kitty, `./scripts/dev.sh` starts Docker services
+(`db` and optional Garage) and opens `payra-api`, `sms-scheduler`, and
+`payra-ui` in three tabs.
 
 In another terminal, from `ui/`:
 
@@ -178,7 +184,7 @@ server/
         ├── mod.rs
         ├── auth/
         │   ├── mod.rs
-        │   ├── routes.rs       Google login and auth route registration
+        │   ├── routes.rs       Google login (with beta_access gate) and auth route registration
         │   ├── repository.rs   Account/session SQL
         │   ├── google.rs       Code exchange and ID-token verification
         │   ├── tokens.rs       JWT issuance/verification
@@ -188,6 +194,10 @@ server/
         │   ├── proof.rs        ES256 purpose/URL/hash verification
         │   ├── refresh.rs      Rotation and reuse revocation
         │   └── logout.rs       Signed/idempotent logout
+        ├── beta/
+        │   ├── mod.rs          Exports beta waitlist routes and is_email_approved()
+        │   ├── routes.rs       Public POST /api/beta/waitlist validation and handler
+        │   └── repository.rs   beta_access lookup and status-safe upsert SQL
         ├── health/
         │   ├── mod.rs
         │   └── routes.rs       Database health
@@ -216,7 +226,7 @@ server/
         │   │   ├── mod.rs            SmsMessage, DeliveryOutcome, and SmsProvider trait
         │   │   ├── android.rs        Android gateway auth, WebSocket relay, /claim and /result routes
         │   │   ├── dispatcher.rs     Parallel JoinSet HTTP batch dispatcher (dispatch_due_jobs)
-        │   │   └── sms_bangladesh.rs SMS Bangladesh HTTP adapter (5s connect / 15s request timeouts)
+        │   │   └── sms_bangladesh.rs SMS Bangladesh HTTP adapter stub (pending live API approval)
         │   └── ...             Analytics, credits, phone normalization, and SMS part counting
         └── tokens/
             ├── mod.rs          Token constants and public exports
@@ -416,13 +426,6 @@ are stored.
    checks the queue on startup and reconnect. The expiry task expires queued
    jobs past `send_by` and refunds held credits regardless of active provider.
 3. **Claim and send (mode-specific).**
-   - **`SMS_PROVIDER=sms_bangladesh` (HTTP mode):** When due jobs exist,
-     `check_http_sends` calls `dispatch_due_jobs()`, which claims up to
-     `SMS_MAX_CONCURRENCY` due jobs in one atomic query (`FOR UPDATE SKIP LOCKED`,
-     no global lock), spawns one Tokio task per SMS in a `JoinSet`, sends each
-     full message through `SmsBangladeshProvider` (5s connect / 15s total
-     timeout), and settles each result independently. No Android `NOTIFY` or
-     WebSocket runs.
    - **`SMS_PROVIDER=android` (Android mode):** When work is due,
      `check_android_sends` publishes `sms_work_available`. `providers/android.rs`
      relays `{"type":"work_available"}` over `/api/sms/gateway/ws` (and checks
@@ -430,6 +433,10 @@ are stored.
      which uses an Android-only advisory transaction lock to replay any open
      attempt for `"android"` or claim one due job (`FOR UPDATE SKIP LOCKED`),
      then saves it in Room before sending via SIM.
+   - **Outbound HTTP providers (pluggable):** `SmsProvider`,
+     `dispatch_due_jobs()` (parallel `JoinSet` claiming with
+     `FOR UPDATE SKIP LOCKED`), and `recover_stuck_attempts()` (>2 min sweep)
+     are in place and ready to wire once provider API access is approved.
 4. **Settle and recover.** `results::record_result()` locks only the target job
    row (`FOR UPDATE OF job`)—no global lock—so parallel HTTP results settle
    concurrently. It saves `result_status`, `provider_ref`, and `provider_error`:
