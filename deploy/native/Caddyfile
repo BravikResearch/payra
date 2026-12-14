@@ -1,0 +1,68 @@
+payra.znyd.me {
+	encode zstd gzip
+
+	header {
+		-Server
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+	}
+
+	# Rust/Axum REST API and Android gateway WebSocket (/api/sms/gateway/ws)
+	handle /api/* {
+		request_body {
+			max_size 10MB
+		}
+		reverse_proxy 127.0.0.1:8000
+	}
+
+	# Built-in Remote MCP endpoint (Streamable HTTP JSON-RPC 2.0)
+	handle /mcp {
+		request_body {
+			max_size 1MB
+		}
+		reverse_proxy 127.0.0.1:8000
+	}
+
+	# Health probe
+	handle /health {
+		reverse_proxy 127.0.0.1:8000
+	}
+
+	# Read-only public Garage bucket for preset covers and default avatar
+	handle_path /media/presets/* {
+		@disallowed not method GET HEAD
+		respond @disallowed 405
+
+		header Cache-Control "public, max-age=86400"
+		reverse_proxy 127.0.0.1:3902 {
+			header_up Host payra-presets.web.garage.localhost
+		}
+	}
+
+	# Read-only public Garage bucket for uploaded user avatars (immutable keys)
+	handle_path /media/avatars/* {
+		@disallowed not method GET HEAD
+		respond @disallowed 405
+
+		header Cache-Control "public, max-age=31536000, immutable"
+		reverse_proxy 127.0.0.1:3902 {
+			header_up Host payra-avatars.web.garage.localhost
+		}
+	}
+
+	# Static TanStack Start SPA served directly from disk (~0 MB extra RAM)
+	handle {
+		root * /var/www/payra
+
+		@hashed_assets path /assets/*
+		header @hashed_assets Cache-Control "public, max-age=31536000, immutable"
+
+		@html_shell not path /assets/*
+		header @html_shell Cache-Control "no-cache"
+
+		try_files {path} {path}/ /_shell.html
+		file_server
+	}
+}

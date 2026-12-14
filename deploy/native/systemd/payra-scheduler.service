@@ -1,0 +1,35 @@
+[Unit]
+Description=Payra SMS Queue & Credit Expiry Scheduler
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=payra
+Group=payra
+WorkingDirectory=/opt/payra
+EnvironmentFile=/etc/payra/server.env
+ExecStart=/opt/payra/bin/sms_scheduler
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=15s
+
+# Security hardening (pure network binary, no disk writes needed)
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
