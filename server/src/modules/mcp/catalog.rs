@@ -127,7 +127,7 @@ fn list_messages_tool() -> ToolDefinition {
 fn schedule_sms_tool() -> ToolDefinition {
     tool(
         "schedule_sms",
-        "Schedule an SMS to one or more saved contacts at 1 to 5 future UTC timestamps. Requires saved contact IDs, a message of up to 5 SMS parts, send times at least 10 minutes in the future, and sufficient active credits.",
+        "Schedule an SMS to one or more saved contacts at 1 to 5 future UTC timestamps. Requires saved contact IDs, a message of up to 5 SMS parts, send times at least 2 minutes in the future, and sufficient active credits.",
         json!({
             "type": "object",
             "properties": {
@@ -146,7 +146,7 @@ fn schedule_sms_tool() -> ToolDefinition {
                     "items": { "type": "string", "format": "date-time" },
                     "minItems": 1,
                     "maxItems": 5,
-                    "description": "1 to 5 distinct ISO-8601 UTC timestamps at least 10 minutes from now."
+                    "description": "1 to 5 distinct ISO-8601 UTC timestamps at least 2 minutes from now."
                 }
             },
             "required": ["message", "recipient_ids", "send_times"],
@@ -173,7 +173,7 @@ fn edit_sms_tool() -> ToolDefinition {
                 "send_at": {
                     "type": "string",
                     "format": "date-time",
-                    "description": "Updated ISO-8601 UTC send time (at least 10 minutes from now)."
+                    "description": "Updated ISO-8601 UTC send time (at least 2 minutes from now)."
                 }
             },
             "required": ["job_id"],

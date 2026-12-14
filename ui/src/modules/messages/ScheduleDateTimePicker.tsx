@@ -31,7 +31,7 @@ import { useDismissOnOutsidePress } from "@/utils/use-dismiss-on-outside-press";
 const MIDNIGHT = new Time(0);
 const MINUTE_MS = 60_000;
 const MINUTES_PER_DAY = 24 * 60;
-const MIN_LEAD_MINUTES = 10;
+const MIN_LEAD_MINUTES = 2;
 const LEAD_TIME_HINT = `At least ${MIN_LEAD_MINUTES} min ahead.`;
 
 function nextMinute(now: number) {

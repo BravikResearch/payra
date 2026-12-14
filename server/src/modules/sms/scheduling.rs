@@ -3,7 +3,7 @@ use chrono::{DateTime, Utc};
 use super::encoding;
 
 const MAX_SMS_PARTS: i32 = 5;
-const MIN_LEAD_MINUTES: i64 = 10;
+const MIN_LEAD_MINUTES: i64 = 2;
 
 /// Validates the original message and returns its encoded part count.
 pub(super) fn validate_message(message: &str) -> Result<i32, &'static str> {
