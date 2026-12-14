@@ -2,20 +2,23 @@
 
 Payra lets customers sign in with Google, save contacts, and schedule SMS in
 Bangladesh. Scheduled jobs are delivered through a pluggable SMS provider
-selected via `SMS_PROVIDER`—either a dedicated Android SIM gateway (`android`)
-or an outbound HTTP SMS API (`sms_bangladesh`). Customers can browse their
-message history; buying credits through bKash or Nagad is planned.
+selected via `SMS_PROVIDER`—currently a dedicated Android SIM gateway
+(`android`), with parallel HTTP provider dispatch primitives ready to wire once
+third-party SMS API access is approved. Customers can browse their message
+history; buying credits through bKash or Nagad is planned.
 
 See the [architecture](architecture.md) for the Axum modules, SQL transactions, deployment, and build milestones.
 
 ## Current implementation boundary
 
-Google sign-in, browser-key-bound sessions, and profile management are in use.
-The scheduling form saves account-scoped jobs. The Rust scheduler and pluggable
-provider layer implement Android pull delivery (`android`), parallel HTTP
-dispatch (`sms_bangladesh`) with 2-minute stuck-attempt crash recovery, result
-settlement, and eligible retries. An end-to-end send was verified on a real
-phone, including receipt of the SMS and acknowledgment of the gateway's report.
+Google sign-in (with an optional private-beta allowlist and waitlist via
+`BETA_RESTRICTED=true` and `beta_access`), browser-key-bound sessions, and
+profile management are in use. The scheduling form saves account-scoped jobs.
+The Rust scheduler and pluggable provider layer implement Android pull delivery
+(`android`), result settlement, eligible retries, and library primitives for
+parallel HTTP dispatch with 2-minute stuck-attempt recovery. An end-to-end send
+was verified on a real phone, including receipt of the SMS and acknowledgment
+of the gateway's report.
 
 **Messages** reads account-scoped jobs, 10 per page, with search, status and
 phone-prefix filters, sortable columns, and a details drawer. Failed, partially
@@ -90,7 +93,7 @@ flowchart LR
 ### Implemented
 
 - Choose saved recipients, write an SMS of up to five encoded parts, and pick
-  one to five distinct send times at least 10 minutes ahead at minute
+  one to five distinct send times at least 2 minutes ahead at minute
   precision. The picker uses `Asia/Dhaka`; the API receives absolute
   timestamps and stores `timestamptz` values. There is no per-account time zone
   preference yet.

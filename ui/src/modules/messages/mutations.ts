@@ -336,7 +336,7 @@ export function messageJobEditFeedback(error: unknown) {
 				unavailable: true,
 			};
 		case "send_time_too_soon":
-			return { message: "Choose a send time at least 10 minutes ahead." };
+			return { message: "Choose a send time at least 2 minutes ahead." };
 		case "send_time_outside_credit_validity":
 			return { message: "Choose a time before your credits expire." };
 		case "sms_credit_balance_inactive":

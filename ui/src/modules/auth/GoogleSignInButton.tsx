@@ -19,7 +19,13 @@ import {
 import { AUTH_LOCK } from "./refresh";
 import { notifySessionStarted } from "./session-events";
 
-export function GoogleSignInButton() {
+export interface GoogleSignInButtonProps {
+	readonly onBetaAccessRequired?: (email: string) => void;
+}
+
+export function GoogleSignInButton({
+	onBetaAccessRequired,
+}: GoogleSignInButtonProps) {
 	const clientId = import.meta.env.VITE_GOOGLE_CLIENT_ID;
 
 	if (!clientId) {
@@ -28,12 +34,12 @@ export function GoogleSignInButton() {
 
 	return (
 		<GoogleOAuthProvider clientId={clientId}>
-			<GoogleCodeButton />
+			<GoogleCodeButton onBetaAccessRequired={onBetaAccessRequired} />
 		</GoogleOAuthProvider>
 	);
 }
 
-function GoogleCodeButton() {
+function GoogleCodeButton({ onBetaAccessRequired }: GoogleSignInButtonProps) {
 	const router = useRouter();
 	const queryClient = useQueryClient();
 	const [message, setMessage] = useState("");
@@ -78,7 +84,11 @@ function GoogleCodeButton() {
 			// releasing it rather than waiting on a protected loader while locked.
 			await router.navigate({ to: "/messages/new", replace: true });
 		} catch (error) {
-			if (isAxiosError(error) && error.response) {
+			const blockedEmail = readBetaBlockedEmail(error);
+			if (blockedEmail !== null) {
+				setMessage("");
+				onBetaAccessRequired?.(blockedEmail);
+			} else if (isAxiosError(error) && error.response) {
 				setMessage(
 					`Payra server responded with HTTP ${error.response.status}.`,
 				);
@@ -126,4 +136,22 @@ function GoogleCodeButton() {
 			{message && <output>{message}</output>}
 		</div>
 	);
+}
+
+function readBetaBlockedEmail(error: unknown): string | null {
+	if (!isAxiosError(error) || error.response?.status !== 403) {
+		return null;
+	}
+	const data: unknown = error.response.data;
+	if (
+		typeof data === "object" &&
+		data !== null &&
+		"error" in data &&
+		data.error === "beta_access_required" &&
+		"email" in data &&
+		typeof data.email === "string"
+	) {
+		return data.email;
+	}
+	return null;
 }

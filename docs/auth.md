@@ -25,10 +25,14 @@ stable across restarts. All cooperating login/refresh/logout operations use the
    `{ code, browser_public_key }` to `POST /api/auth/google`.
 3. Axum checks Origin/request header and key, exchanges the code server-side, and
    verifies Google's ID token signature, issuer, audience, and expiry.
-4. The server creates/reuses the account by Google subject, updates its email,
+4. When `BETA_RESTRICTED=true`, Axum verifies that `lower(email)` has
+   `status = 'approved'` in `beta_access`. Unapproved emails receive
+   `403 { "error": "beta_access_required", "email" }` before any account or
+   session is created.
+5. The server creates/reuses the account by Google subject, updates its email,
    creates a session at counter 1, sets JWT cookies, and returns
    `{ session_id, refresh_token_hash }`.
-5. React saves that metadata with its key ID and cancels/clears prior-account
+6. React saves that metadata with its key ID and cancels/clears prior-account
    Query/Router caches under the lock. It releases the lock before navigating to
    `/messages/new` (Schedule SMS), where the sidebar independently requests the
    profile.

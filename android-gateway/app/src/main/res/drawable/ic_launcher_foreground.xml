@@ -1,0 +1,94 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Maps the 512x512 Payra brand mark onto the 72x72dp adaptive-icon visible area (18..90dp). -->
+    <group
+        android:scaleX="0.140625"
+        android:scaleY="0.140625"
+        android:translateX="18"
+        android:translateY="18">
+
+        <group
+            android:rotation="-26"
+            android:translateX="302"
+            android:translateY="272">
+
+            <!-- Bird body with extended lower bleed for adaptive-icon parallax and masking. -->
+            <path android:pathData="M -144 520 L -128 360 C -114 210, -98 70, -98 -32 A 98 98 0 0 1 98 -32 C 98 70, 114 210, 132 360 L 148 520 Z">
+                <aapt:attr name="android:fillColor">
+                    <gradient
+                        android:endX="132"
+                        android:endY="360"
+                        android:startX="-128"
+                        android:startY="-130"
+                        android:type="linear">
+                        <item
+                            android:color="#FF3B82F6"
+                            android:offset="0" />
+                        <item
+                            android:color="#FF1D4ED8"
+                            android:offset="1" />
+                    </gradient>
+                </aapt:attr>
+            </path>
+
+            <!-- Neck accent bands clipped to the bird body. -->
+            <group>
+                <clip-path android:pathData="M -144 520 L -128 360 C -114 210, -98 70, -98 -32 A 98 98 0 0 1 98 -32 C 98 70, 114 210, 132 360 L 148 520 Z" />
+                <path
+                    android:pathData="M -125 112 Q 0 144 125 112"
+                    android:strokeAlpha="0.35"
+                    android:strokeColor="#FF93C5FD"
+                    android:strokeWidth="24" />
+                <path
+                    android:pathData="M -128 148 Q 0 180 128 148"
+                    android:strokeAlpha="0.2"
+                    android:strokeColor="#FF93C5FD"
+                    android:strokeWidth="10" />
+            </group>
+
+            <!-- Left eye: sclera, pupil, catchlight. -->
+            <path
+                android:fillColor="#FFFFFFFF"
+                android:pathData="M -127 -28 a 39 39 0 1 0 78 0 a 39 39 0 1 0 -78 0 Z"
+                android:strokeColor="#FF1D4ED8"
+                android:strokeWidth="7" />
+            <path
+                android:fillColor="#FF0F172A"
+                android:pathData="M -114 -31 a 19 19 0 1 0 38 0 a 19 19 0 1 0 -38 0 Z" />
+            <path
+                android:fillColor="#FFFFFFFF"
+                android:pathData="M -106.5 -37 a 5.5 5.5 0 1 0 11 0 a 5.5 5.5 0 1 0 -11 0 Z" />
+
+            <!-- Right eye: sclera, pupil, catchlight. -->
+            <path
+                android:fillColor="#FFFFFFFF"
+                android:pathData="M 49 -28 a 39 39 0 1 0 78 0 a 39 39 0 1 0 -78 0 Z"
+                android:strokeColor="#FF1D4ED8"
+                android:strokeWidth="7" />
+            <path
+                android:fillColor="#FF0F172A"
+                android:pathData="M 62 -31 a 19 19 0 1 0 38 0 a 19 19 0 1 0 -38 0 Z" />
+            <path
+                android:fillColor="#FFFFFFFF"
+                android:pathData="M 69.5 -37 a 5.5 5.5 0 1 0 11 0 a 5.5 5.5 0 1 0 -11 0 Z" />
+
+            <!-- Beak and brow highlight. -->
+            <path
+                android:fillColor="#FFBFDBFE"
+                android:pathData="M -28 -6 L 28 -6 L 5 40 Q 0 48 -5 40 Z" />
+            <path
+                android:fillColor="#FF93C5FD"
+                android:pathData="M 0 -6 L 28 -6 L 5 40 Q 2.5 44 0 44 Z" />
+            <path
+                android:pathData="M -34 -3 Q 0 -17 34 -3"
+                android:strokeColor="#FFFFFFFF"
+                android:strokeLineCap="round"
+                android:strokeWidth="14" />
+        </group>
+    </group>
+</vector>

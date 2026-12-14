@@ -1,6 +1,9 @@
 use super::{browser_key, cookies, google::VerifyError, logout, refresh, repository};
 use crate::{
-    modules::profile::{COVER_PRESETS, default_avatar_url},
+    modules::{
+        beta,
+        profile::{COVER_PRESETS, default_avatar_url},
+    },
     state::AppState,
 };
 use axum::{
@@ -23,6 +26,12 @@ struct GoogleLoginRequest {
 pub(super) struct SessionResponse {
     pub(super) session_id: String,
     pub(super) refresh_token_hash: String,
+}
+
+#[derive(Serialize)]
+struct BetaBlockedResponse {
+    error: &'static str,
+    email: String,
 }
 
 pub(crate) fn routes() -> Router<AppState> {
@@ -60,6 +69,23 @@ async fn google_login(
             return Err(StatusCode::SERVICE_UNAVAILABLE);
         }
     };
+
+    if state.beta_restricted {
+        let approved = beta::is_email_approved(&state.pool, &identity.email)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        if !approved {
+            return Ok((
+                StatusCode::FORBIDDEN,
+                [(CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+                Json(BetaBlockedResponse {
+                    error: "beta_access_required",
+                    email: identity.email,
+                }),
+            )
+                .into_response());
+        }
+    }
 
     let default_avatar_url = default_avatar_url(&state.media_base_url);
     let cover_urls = COVER_PRESETS.map(|preset| preset.url(&state.media_base_url));
