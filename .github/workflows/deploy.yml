@@ -1,0 +1,180 @@
+name: Deploy Payra (Native VPS)
+
+on:
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  build-server:
+    name: Build Rust Server & Scheduler
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: server
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Run Clippy
+        run: cargo clippy --all-targets --all-features --locked -- -D warnings
+
+      - name: Build release binaries
+        run: cargo build --release --locked --bin payra --bin sms_scheduler --bin migrate
+
+      - name: Upload server binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: server-binaries
+          retention-days: 1
+          path: |
+            server/target/release/payra
+            server/target/release/sms_scheduler
+            server/target/release/migrate
+
+  build-ui:
+    name: Build Static UI SPA
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: ui
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js (for Vite SPA prerender)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install UI dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck UI
+        run: bun run typecheck
+
+      - name: Lint and format check (Biome)
+        run: bun run check
+
+      - name: Build static SPA
+        env:
+          VITE_API_URL: ${{ vars.VITE_API_URL }}
+          VITE_GOOGLE_CLIENT_ID: ${{ vars.VITE_GOOGLE_CLIENT_ID }}
+        run: |
+          if [[ -z "$VITE_API_URL" || -z "$VITE_GOOGLE_CLIENT_ID" ]]; then
+            echo "Missing required repository variables: VITE_API_URL and/or VITE_GOOGLE_CLIENT_ID" >&2
+            exit 1
+          fi
+          bun run build
+          test -f dist/client/_shell.html
+
+      - name: Upload static UI bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-dist
+          retention-days: 1
+          path: ui/dist/client
+
+  deploy:
+    name: Deploy to Azure VPS
+    needs:
+      - build-server
+      - build-ui
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download server binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: server-binaries
+          path: artifacts/bin
+
+      - name: Download static UI bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: ui-dist
+          path: artifacts/ui
+
+      - name: Configure SSH deploy key and pinned host key
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_SSH_KNOWN_HOSTS: ${{ secrets.VPS_SSH_KNOWN_HOSTS }}
+        run: |
+          if [[ -z "$VPS_SSH_KEY" || -z "$VPS_SSH_KNOWN_HOSTS" ]]; then
+            echo "Missing VPS_SSH_KEY or VPS_SSH_KNOWN_HOSTS secret" >&2
+            exit 1
+          fi
+          install -d -m 700 "$RUNNER_TEMP/ssh"
+          printf '%s\n' "$VPS_SSH_KEY" > "$RUNNER_TEMP/ssh/id_ed25519"
+          chmod 600 "$RUNNER_TEMP/ssh/id_ed25519"
+          printf '%s\n' "$VPS_SSH_KNOWN_HOSTS" > "$RUNNER_TEMP/ssh/known_hosts"
+          chmod 600 "$RUNNER_TEMP/ssh/known_hosts"
+
+      - name: Sync UI, swap binaries, migrate, and verify health
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: |
+          if [[ -z "$VPS_HOST" || -z "$VPS_USER" ]]; then
+            echo "Missing VPS_HOST or VPS_USER secret" >&2
+            exit 1
+          fi
+
+          SSH_OPTS=(
+            -i "$RUNNER_TEMP/ssh/id_ed25519"
+            -o "UserKnownHostsFile=$RUNNER_TEMP/ssh/known_hosts"
+            -o "StrictHostKeyChecking=yes"
+            -o "IdentitiesOnly=yes"
+            -o "BatchMode=yes"
+            -o "ConnectTimeout=15"
+          )
+
+          SSH_CMD=$(printf 'ssh'; printf ' %q' "${SSH_OPTS[@]}")
+
+          chmod 755 artifacts/bin/payra artifacts/bin/sms_scheduler artifacts/bin/migrate
+
+          # 1. Upload binaries to dedicated znyd-only staging directory (0700)
+          rsync -az \
+            -e "$SSH_CMD" \
+            artifacts/bin/payra artifacts/bin/sms_scheduler artifacts/bin/migrate \
+            "${VPS_USER}@${VPS_HOST}:/var/lib/payra-staging/"
+
+          # 2. Run narrow root deploy helper: backup .prev -> atomic swap -> migrate -> restart
+          ssh "${SSH_OPTS[@]}" "${VPS_USER}@${VPS_HOST}" \
+            "sudo /usr/local/sbin/payra-apply-deploy"
+
+          # 3. Verify live health endpoint responds 200 OK before publishing new UI
+          ssh "${SSH_OPTS[@]}" "${VPS_USER}@${VPS_HOST}" \
+            "curl -fsS --retry 10 --retry-delay 1 --retry-all-errors http://127.0.0.1:8000/health"
+
+          # 4. Sync static SPA directly to Caddy web root (no sudo, zero Caddy restart)
+          rsync -az --delete \
+            -e "$SSH_CMD" \
+            artifacts/ui/ "${VPS_USER}@${VPS_HOST}:/var/www/payra/"
+
+      - name: Clean up temporary SSH credentials
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/ssh"
