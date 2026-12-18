@@ -86,13 +86,13 @@ pub fn load_delivery_backend() -> Result<DeliveryBackend, Box<dyn Error>> {
         SmsProviderKind::Android => Ok(DeliveryBackend::Android),
         SmsProviderKind::SmsBangladesh => {
             let config = SmsBangladeshConfig {
-                api_url: parse_http_url(
+                api_url: parse_https_or_loopback_url(
                     &required_setting("SMS_BANGLADESH_URL")?,
                     "SMS_BANGLADESH_URL",
                 )?,
                 user: required_setting("SMS_BANGLADESH_USER")?,
                 password: required_setting("SMS_BANGLADESH_PASSWORD")?,
-                from: required_setting("SMS_BANGLADESH_FROM")?,
+                from: optional_setting("SMS_BANGLADESH_FROM"),
             };
             let max_concurrency = load_sms_max_concurrency()?;
             let provider = Arc::new(SmsBangladeshProvider::new(config)?);
@@ -203,6 +203,13 @@ fn required_setting(name: &str) -> Result<String, io::Error> {
     }
 }
 
+fn optional_setting(name: &str) -> Option<String> {
+    env::var(name)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
 fn parse_http_url(value: &str, name: &str) -> Result<Url, io::Error> {
     let url = Url::parse(value).map_err(|error| {
         io::Error::new(
@@ -225,4 +232,20 @@ fn parse_http_url(value: &str, name: &str) -> Result<Url, io::Error> {
     }
 
     Ok(url)
+}
+
+fn parse_https_or_loopback_url(value: &str, name: &str) -> Result<Url, io::Error> {
+    let url = parse_http_url(value, name)?;
+    if url.scheme() == "https" || is_loopback_host(url.host_str()) {
+        Ok(url)
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{name} must use https:// for non-local hosts"),
+        ))
+    }
+}
+
+fn is_loopback_host(host: Option<&str>) -> bool {
+    matches!(host, Some("localhost" | "127.0.0.1" | "[::1]"))
 }

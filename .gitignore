@@ -14,3 +14,4 @@ ui/.cta.json
 /payra-media/garage.toml
 android-gateway/local.properties
 /payra-gateway-test/gateway-test.sqlite*
+/draft/
