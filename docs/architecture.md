@@ -226,7 +226,7 @@ server/
         │   │   ├── mod.rs            SmsMessage, DeliveryOutcome, and SmsProvider trait
         │   │   ├── android.rs        Android gateway auth, WebSocket relay, /claim and /result routes
         │   │   ├── dispatcher.rs     Parallel JoinSet HTTP batch dispatcher (dispatch_due_jobs)
-        │   │   └── sms_bangladesh.rs SMS Bangladesh HTTP adapter stub (pending live API approval)
+        │   │   └── sms_bangladesh.rs SMS Bangladesh HTTP API delivery adapter
         │   └── ...             Analytics, credits, phone normalization, and SMS part counting
         └── tokens/
             ├── mod.rs          Token constants and public exports

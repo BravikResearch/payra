@@ -8,6 +8,17 @@
 
 Personal SMS scheduling for Bangladesh. Schedule messages ahead of time from the web UI or any MCP-compatible AI agent (`POST /mcp` with Personal Access Tokens), deliver through a pluggable SMS provider (Android SIM gateway or outbound HTTP SMS API via `SMS_PROVIDER`), and track statuses and analytics.
 
+## Screenshots
+
+### Schedule SMS
+![Schedule SMS with saved contacts, multi-time scheduling, and credit preview](docs/assets/schedule-sms.jpg)
+
+### Messages & Delivery Tracking
+![Messages list showing queued and sent SMS jobs with status and operator filters](docs/assets/messages-list.jpg)
+
+### Connect with AI (Built-in Remote MCP)
+![Connect with AI page for creating Personal Access Tokens and configuring any MCP client](docs/assets/connect-ai-mcp.png)
+
 ## Repository
 
 - `ui/` — React, TypeScript, TanStack Start/Router/Query, BoardUI, Tailwind CSS (Bun)
