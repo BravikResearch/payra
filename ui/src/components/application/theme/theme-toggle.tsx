@@ -86,15 +86,30 @@ function installThemeTransitionStyle(
 	return style;
 }
 
-function storedTheme(): ThemeMode {
-	if (typeof window === "undefined") return "light";
-	try {
-		return window.localStorage.getItem(THEME_STORAGE_KEY) === "dark"
-			? "dark"
-			: "light";
-	} catch {
+function systemTheme(): ThemeMode {
+	if (
+		typeof window === "undefined" ||
+		typeof window.matchMedia !== "function"
+	) {
 		return "light";
 	}
+	return window.matchMedia("(prefers-color-scheme: dark)").matches
+		? "dark"
+		: "light";
+}
+
+function savedThemeOverride(): ThemeMode | null {
+	if (typeof window === "undefined") return null;
+	try {
+		const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+		return saved === "dark" || saved === "light" ? saved : null;
+	} catch {
+		return null;
+	}
+}
+
+function storedTheme(): ThemeMode {
+	return savedThemeOverride() ?? systemTheme();
 }
 
 export function applyTheme(
@@ -105,7 +120,11 @@ export function applyTheme(
 	document.documentElement.classList.toggle("dark", theme === "dark");
 	if (persist) {
 		try {
-			window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+			if (theme === systemTheme()) {
+				window.localStorage.removeItem(THEME_STORAGE_KEY);
+			} else {
+				window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+			}
 		} catch {
 			// The control remains usable when storage is blocked or unavailable.
 		}
@@ -201,16 +220,24 @@ function currentTheme(): ThemeMode {
 function subscribe(onStoreChange: () => void) {
 	const onThemeChange = () => onStoreChange();
 	const onStorage = (event: StorageEvent) => {
-		if (event.key !== THEME_STORAGE_KEY) return;
-		applyTheme(event.newValue === "dark" ? "dark" : "light", {
-			persist: false,
-		});
+		if (event.key !== null && event.key !== THEME_STORAGE_KEY) return;
+		applyTheme(storedTheme(), { persist: false });
+	};
+	const mediaQuery =
+		typeof window !== "undefined" && typeof window.matchMedia === "function"
+			? window.matchMedia("(prefers-color-scheme: dark)")
+			: null;
+	const onSystemThemeChange = () => {
+		if (savedThemeOverride() !== null) return;
+		applyTheme(systemTheme(), { persist: false });
 	};
 	window.addEventListener(THEME_CHANGE_EVENT, onThemeChange);
 	window.addEventListener("storage", onStorage);
+	mediaQuery?.addEventListener("change", onSystemThemeChange);
 	return () => {
 		window.removeEventListener(THEME_CHANGE_EVENT, onThemeChange);
 		window.removeEventListener("storage", onStorage);
+		mediaQuery?.removeEventListener("change", onSystemThemeChange);
 	};
 }
 
@@ -239,7 +266,11 @@ export interface ThemeToggleProps {
 	transitionDuration?: number;
 }
 
-/** Manual light/dark control. It never reads the operating-system theme. */
+/**
+ * Light/dark control that defaults to the OS theme when no override is saved.
+ * Selecting a theme different from the OS persists an override; matching the OS
+ * clears the override so the app resumes following OS theme changes.
+ */
 export function ThemeToggle({
 	collapsed = false,
 	appearance = "sidebar",
