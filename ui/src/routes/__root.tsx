@@ -12,6 +12,9 @@ import "../styles.css";
 
 import type { QueryClient } from "@tanstack/react-query";
 
+const THEME_BOOT_SCRIPT =
+	'(function(){try{var s=localStorage.getItem("boardui:theme");var d=s==="dark"||(s!=="light"&&window.matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.classList.toggle("dark",d);}catch(_e){}})();';
+
 interface MyRouterContext {
 	queryClient: QueryClient;
 }
@@ -45,6 +48,11 @@ export const Route = createRootRouteWithContext<MyRouterContext>()({
 				media: "(prefers-color-scheme: dark)",
 			},
 		],
+		scripts: [
+			{
+				children: THEME_BOOT_SCRIPT,
+			},
+		],
 	}),
 	shellComponent: RootDocument,
 });
@@ -53,7 +61,6 @@ function RootDocument({ children }: { children: React.ReactNode }) {
 	return (
 		<html lang="en" suppressHydrationWarning>
 			<head>
-				<script />
 				<HeadContent />
 			</head>
 			<body>
