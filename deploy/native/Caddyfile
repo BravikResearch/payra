@@ -1,4 +1,4 @@
-payra.znyd.me {
+trypayra.tech {
 	encode zstd gzip
 
 	header {
