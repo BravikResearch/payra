@@ -11,8 +11,8 @@ See the [architecture](architecture.md) for the Axum modules, SQL transactions, 
 
 ## Current implementation boundary
 
-Google sign-in (with an optional private-beta allowlist and waitlist via
-`BETA_RESTRICTED=true` and `beta_access`), browser-key-bound sessions, and
+Google sign-in (with one-time free starter credits tracked in
+`starter_credit_claims`), browser-key-bound sessions, and
 profile management are in use. The scheduling form saves account-scoped jobs.
 The Rust scheduler and pluggable provider layer implement Android pull delivery
 (`android`), result settlement, eligible retries, and library primitives for
@@ -29,16 +29,17 @@ individually or through the current page’s checkboxes. **Connect with AI**
 MCP-compatible AI client directly to Payra's built-in `POST /mcp` server to read
 credits, analytics, contacts, and messages or save contacts and
 schedule/edit/delete SMS through the exact same account-scoped validation and
-credit rules. Beta users spend manually granted credits. Payments, consent,
-carrier delivery receipts, and production deployment remain planned.
+credit rules. New accounts receive one-time free starter credits (default 10,
+valid 90 days), and additional credits are requested manually by email while
+online payments, consent, and carrier delivery receipts remain planned.
 
 ## Frontend navigation and loading
 
 The sidebar order is **Schedule SMS** (`/messages/new`), **Messages**
 (`/messages`), **Analytics** (`/analytics`), **Buy Credits** (`/billing`), and
 **Connect with AI** (`/connect-ai`).
-Analytics is a page shell. Buy Credits shows preview packs and directs beta
-users to the admin. Contacts are managed within Schedule SMS, and the account
+Analytics is a page shell. Buy Credits shows credit packs and opens an email
+top-up modal while online checkout is planned. Contacts are managed within Schedule SMS, and the account
 menu opens the profile modal. The pathless `_protected`
 layout shares the sidebar, theme control, and logout. There is no dashboard URL
 prefix. Header integration and mobile navigation are deferred. See
@@ -62,8 +63,9 @@ Missing/expired access uses the shared lock/recheck/signed-refresh/retry flow. T
 | Payments | Customers pay in BDT through bKash or Nagad on hosted checkout. A verified payment grants credits. |
 | Status | Messages shows each job's current status, with the gateway's send result separate from any future carrier delivery receipt. |
 
-The beta catalog previews 20 credits for ৳10 and 40 credits for ৳20 with
-365-day validity. Actual beta grants and their expiry are set by the admin.
+The pack catalog shows 20 credits for ৳10 and 40 credits for ৳20 with
+365-day validity. Top-ups are currently fulfilled manually by email while
+online checkout is planned.
 
 One credit covers one SMS segment. The schedule editor shows the encoded cost
 while typing, and the server checks the encoded part count.
@@ -120,7 +122,7 @@ flowchart LR
 
 ## Credit lifecycle
 
-The beta balance stores available and reserved totals. Each scheduled job
+The credit balance stores available and reserved totals. Each scheduled job
 records its balance ID and held credits. Changes to a job and its balance
 commit in one PostgreSQL transaction.
 

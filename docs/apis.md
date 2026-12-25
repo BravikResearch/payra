@@ -5,10 +5,9 @@
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/health` | Check PostgreSQL connectivity. Returns `200` when reachable and `503` otherwise. |
-| POST | `/api/auth/google` | Sign in with a Google authorization code and a browser public key. Checks `beta_access` when `BETA_RESTRICTED=true`, sets session cookies, and returns session metadata. |
+| POST | `/api/auth/google` | Sign in with a Google authorization code and a browser public key. Grants one-time starter credits on first sign-in (via `starter_credit_claims`), sets session cookies, and returns session metadata. |
 | POST | `/api/auth/refresh` | Verify the signed browser proof, rotate session cookies, and return updated session metadata. |
 | POST | `/api/auth/logout` | Verify the signed browser proof, end the current login, and clear its cookies. |
-| POST | `/api/beta/waitlist` | Public beta access request (`{ email, name?, note? }`). Upserts a `pending` row in `beta_access` without mutating approved/rejected entries. |
 | GET | `/api/profile` | Return the signed-in account’s profile. |
 | PATCH | `/api/profile` | Update the account name, cover preset, or both. Returns the saved profile. |
 | GET | `/api/profile/covers` | List the available cover presets. |

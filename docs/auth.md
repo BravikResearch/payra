@@ -11,7 +11,7 @@ Environment setup belongs in [architecture](architecture.md#local-development).
 | --- | --- |
 | Cookies | Host-only `Secure`, `HttpOnly`, `SameSite=Lax` JWTs: `payra_access` at `/api`, refresh at `/api/auth`. JavaScript cannot read them. |
 | IndexedDB | `payra-auth` version 1: `browserKeys` holds CryptoKey pairs with non-exportable P-256 private keys; public keys are exportable. `authSession/current` holds `{ session_id, refresh_token_hash, keyId }`, not tokens. |
-| PostgreSQL | `accounts`, one `auth_sessions` row per login (with account ID, public key, counter, and created/idle/absolute deadlines), and `api_tokens` (SHA-256 hashes of Personal Access Tokens for MCP). No raw refresh tokens, raw API tokens, or used-proof IDs are stored. |
+| PostgreSQL | `accounts`, one `auth_sessions` row per login (with account ID, public key, counter, and created/idle/absolute deadlines), `starter_credit_claims` (SHA-256 hashes of Google subjects that already received one-time starter credits, retained without a foreign key across account deletion), and `api_tokens` (SHA-256 hashes of Personal Access Tokens for MCP). No raw refresh tokens, raw API tokens, or used-proof IDs are stored. |
 
 Access lasts **10 minutes**. Refresh inactivity is **30 days**, capped by a
 **90-day absolute** session deadline. Keep separate access/refresh JWT secrets
@@ -25,14 +25,13 @@ stable across restarts. All cooperating login/refresh/logout operations use the
    `{ code, browser_public_key }` to `POST /api/auth/google`.
 3. Axum checks Origin/request header and key, exchanges the code server-side, and
    verifies Google's ID token signature, issuer, audience, and expiry.
-4. When `BETA_RESTRICTED=true`, Axum verifies that `lower(email)` has
-   `status = 'approved'` in `beta_access`. Unapproved emails receive
-   `403 { "error": "beta_access_required", "email" }` before any account or
-   session is created.
-5. The server creates/reuses the account by Google subject, updates its email,
+4. In a single transaction, the server creates/reuses the account by Google
+   subject, updates its email, and atomically claims `starter_credit_claims`
+   (by SHA-256 hash of Google `sub`) to grant one-time starter credits (default
+   10 credits, valid 90 days) when the account has no active balance. It then
    creates a session at counter 1, sets JWT cookies, and returns
    `{ session_id, refresh_token_hash }`.
-6. React saves that metadata with its key ID and cancels/clears prior-account
+5. React saves that metadata with its key ID and cancels/clears prior-account
    Query/Router caches under the lock. It releases the lock before navigating to
    `/messages/new` (Schedule SMS), where the sidebar independently requests the
    profile.
