@@ -1,11 +1,13 @@
 use chrono::{DateTime, Utc};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use sqlx::{
     PgConnection, PgPool, Row,
     types::{Json, Uuid},
 };
 
 use super::tokens::AccessIdentity;
+use crate::config::StarterCreditsConfig;
 
 pub(crate) enum AccountLock {
     KeyShare,
@@ -71,15 +73,21 @@ pub(super) struct LockedSession {
     pub(super) absolute_expires_at: DateTime<Utc>,
 }
 
+pub(super) struct GoogleAccountProfile<'a> {
+    pub(super) google_sub: &'a str,
+    pub(super) email: &'a str,
+    pub(super) name: &'a str,
+    pub(super) avatar_url: &'a str,
+    pub(super) cover_urls: &'a [String],
+}
+
 pub(super) async fn find_or_create_google_account(
     pool: &PgPool,
-    google_sub: &str,
-    email: &str,
-    name: &str,
-    avatar_url: &str,
-    cover_urls: &[String],
+    profile: &GoogleAccountProfile<'_>,
+    starter_credits: StarterCreditsConfig,
 ) -> Result<Uuid, sqlx::Error> {
-    sqlx::query_scalar::<_, Uuid>(
+    let mut tx = pool.begin().await?;
+    let account_id = sqlx::query_scalar::<_, Uuid>(
         "INSERT INTO accounts (google_sub, email, name, avatar_url, cover_url)
          VALUES ($1, $2, $3, $4,
             (
@@ -92,13 +100,51 @@ pub(super) async fn find_or_create_google_account(
          SET email = EXCLUDED.email
          RETURNING id",
     )
-    .bind(google_sub)
-    .bind(email)
-    .bind(name)
-    .bind(avatar_url)
-    .bind(cover_urls)
-    .fetch_one(pool)
-    .await
+    .bind(profile.google_sub)
+    .bind(profile.email)
+    .bind(profile.name)
+    .bind(profile.avatar_url)
+    .bind(profile.cover_urls)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    if starter_credits.credits > 0 {
+        let google_sub_hash: [u8; 32] = Sha256::digest(profile.google_sub.as_bytes()).into();
+        let claimed = sqlx::query_scalar::<_, i32>(
+            "INSERT INTO starter_credit_claims (google_sub_hash)
+             VALUES ($1)
+             ON CONFLICT (google_sub_hash) DO NOTHING
+             RETURNING 1",
+        )
+        .bind(google_sub_hash.as_slice())
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        if claimed.is_some() {
+            sqlx::query(
+                "INSERT INTO sms_credit_balances (
+                    account_id,
+                    available_credits,
+                    reserved_credits,
+                    expires_at
+                 )
+                 SELECT $1, $2, 0, now() + make_interval(days => $3)
+                 WHERE NOT EXISTS (
+                     SELECT 1
+                     FROM sms_credit_balances
+                     WHERE account_id = $1 AND expires_at > now()
+                 )",
+            )
+            .bind(account_id)
+            .bind(starter_credits.credits)
+            .bind(starter_credits.validity_days)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+
+    tx.commit().await?;
+    Ok(account_id)
 }
 
 pub(super) async fn create_session(

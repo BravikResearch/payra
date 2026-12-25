@@ -5,6 +5,16 @@ use reqwest::Url;
 use crate::modules::sms::providers::sms_bangladesh::{SmsBangladeshConfig, SmsBangladeshProvider};
 
 const DEFAULT_SMS_MAX_CONCURRENCY: u32 = 5;
+const DEFAULT_STARTER_CREDITS: i32 = 10;
+const DEFAULT_STARTER_CREDIT_VALIDITY_DAYS: i32 = 90;
+const MAX_STARTER_CREDITS: i32 = 10_000;
+const MAX_STARTER_CREDIT_VALIDITY_DAYS: i32 = 3650;
+
+#[derive(Clone, Copy)]
+pub(crate) struct StarterCreditsConfig {
+    pub(crate) credits: i32,
+    pub(crate) validity_days: i32,
+}
 
 enum SmsProviderKind {
     Android,
@@ -31,7 +41,7 @@ pub(crate) struct Config {
     pub(crate) google_client_secret: String,
     pub(crate) access_jwt_secret: String,
     pub(crate) refresh_jwt_secret: String,
-    pub(crate) beta_restricted: bool,
+    pub(crate) starter_credits: StarterCreditsConfig,
     pub(crate) android_gateway_key_sha256: Option<[u8; 32]>,
 }
 
@@ -61,7 +71,7 @@ pub(crate) fn load() -> Result<Config, Box<dyn Error>> {
         google_client_secret: env::var("GOOGLE_CLIENT_SECRET")?,
         access_jwt_secret: env::var("ACCESS_JWT_SECRET")?,
         refresh_jwt_secret: env::var("REFRESH_JWT_SECRET")?,
-        beta_restricted: load_beta_restricted()?,
+        starter_credits: load_starter_credits()?,
         android_gateway_key_sha256,
     };
     if let Some(storage) = &settings.avatar_storage
@@ -104,16 +114,42 @@ pub fn load_delivery_backend() -> Result<DeliveryBackend, Box<dyn Error>> {
     }
 }
 
-fn load_beta_restricted() -> Result<bool, io::Error> {
-    match env::var("BETA_RESTRICTED") {
-        Ok(value) if value.trim().eq_ignore_ascii_case("true") => Ok(true),
-        Ok(value) if value.trim().eq_ignore_ascii_case("false") => Ok(false),
-        Err(env::VarError::NotPresent) => Ok(false),
-        _ => Err(io::Error::new(
+fn load_starter_credits() -> Result<StarterCreditsConfig, io::Error> {
+    let credits = load_bounded_i32(
+        "STARTER_CREDITS",
+        DEFAULT_STARTER_CREDITS,
+        0,
+        MAX_STARTER_CREDITS,
+    )?;
+    let validity_days = load_bounded_i32(
+        "STARTER_CREDIT_VALIDITY_DAYS",
+        DEFAULT_STARTER_CREDIT_VALIDITY_DAYS,
+        1,
+        MAX_STARTER_CREDIT_VALIDITY_DAYS,
+    )?;
+    Ok(StarterCreditsConfig {
+        credits,
+        validity_days,
+    })
+}
+
+fn load_bounded_i32(name: &str, default: i32, min: i32, max: i32) -> Result<i32, io::Error> {
+    let invalid = || {
+        io::Error::new(
             io::ErrorKind::InvalidInput,
-            "BETA_RESTRICTED must be \"true\" or \"false\"",
-        )),
+            format!("{name} must be an integer between {min} and {max}"),
+        )
+    };
+    let value = match env::var(name) {
+        Ok(value) => value,
+        Err(env::VarError::NotPresent) => return Ok(default),
+        Err(_) => return Err(invalid()),
+    };
+    let parsed = value.trim().parse::<i32>().map_err(|_| invalid())?;
+    if !(min..=max).contains(&parsed) {
+        return Err(invalid());
     }
+    Ok(parsed)
 }
 
 fn load_sms_provider_kind() -> Result<SmsProviderKind, io::Error> {
