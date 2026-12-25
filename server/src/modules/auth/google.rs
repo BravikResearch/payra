@@ -24,6 +24,7 @@ pub(crate) struct GoogleVerifier {
 pub(crate) struct GoogleIdentity {
     pub(crate) sub: String,
     pub(crate) email: String,
+    email_verified: Option<bool>,
     pub(crate) name: Option<String>,
     pub(crate) picture: Option<String>,
     azp: Option<String>,
@@ -145,6 +146,7 @@ impl GoogleVerifier {
 
         if identity.sub.trim().is_empty()
             || identity.email.trim().is_empty()
+            || identity.email_verified != Some(true)
             || identity
                 .azp
                 .as_deref()

@@ -1,19 +1,15 @@
 import {
 	RiGithubLine,
-	RiInstagramLine,
 	RiLoginCircleLine,
-	RiMailSendLine,
 	RiSparklingLine,
 	RiTwitterXLine,
 } from "@remixicon/react";
 import { useNavigate } from "@tanstack/react-router";
-import { type MouseEvent, useState } from "react";
+import type { MouseEvent } from "react";
 import { ThemeToggle } from "@/components/application/theme/theme-toggle";
-import { Chip } from "@/components/base/badges/chip";
-import { Button, ButtonLink } from "@/components/base/buttons/button";
+import { ButtonLink } from "@/components/base/buttons/button";
 import { Divider } from "@/components/base/divider/divider";
 import { DirectionProvider } from "@/components/foundations/direction/direction";
-import { BetaWaitlistModal } from "@/modules/beta/BetaWaitlistModal";
 import { PayraLogo } from "@/shared/components/PayraLogo";
 import { HowItWorksBento } from "./HowItWorksBento";
 import { McpShowcase } from "./McpShowcase";
@@ -26,7 +22,6 @@ const navLinkClass =
 /** Public introduction to Payra and a sample of the scheduler. */
 export function LandingPage() {
 	const navigate = useNavigate();
-	const [waitlistOpen, setWaitlistOpen] = useState(false);
 
 	function handleRouteClick(to: "/" | "/login") {
 		return (event: MouseEvent<HTMLAnchorElement>) => {
@@ -100,12 +95,6 @@ export function LandingPage() {
 						className="mx-auto flex max-w-3xl flex-col items-center gap-5 pt-14 pb-12 text-center sm:gap-6 sm:pt-18 sm:pb-16 lg:pt-20"
 						aria-labelledby="landing-title"
 					>
-						<Chip
-							color="orange"
-							className="rounded-full border border-orange-400/60 bg-orange-500 bg-linear-to-b from-orange-500 to-orange-600 px-3 py-1 text-text-white shadow-card"
-						>
-							Private beta
-						</Chip>
 						<h1
 							id="landing-title"
 							className="text-display-4-semibold tracking-tight sm:text-display-2-semibold md:text-display-1-semibold lg:text-large-title-semibold"
@@ -128,19 +117,9 @@ export function LandingPage() {
 							Schedule birthday wishes, reminders, and check-ins from the web or
 							your AI assistant. Made for personal SMS in Bangladesh.
 						</p>
-						<div className="flex flex-wrap items-center justify-center gap-2.5">
-							<ButtonLink href="/login" onClick={handleRouteClick("/login")}>
-								Get Started
-							</ButtonLink>
-							<Button
-								type="button"
-								variant="secondary"
-								leadingIcon={RiMailSendLine}
-								onClick={() => setWaitlistOpen(true)}
-							>
-								Request beta access
-							</Button>
-						</div>
+						<ButtonLink href="/login" onClick={handleRouteClick("/login")}>
+							Get Started
+						</ButtonLink>
 					</section>
 
 					<SchedulePreview />
@@ -202,7 +181,7 @@ export function LandingPage() {
 										Socials
 									</span>
 									<a
-										href="https://x.com"
+										href="https://x.com/znyd_x"
 										target="_blank"
 										rel="noreferrer"
 										className={navLinkClass}
@@ -211,22 +190,13 @@ export function LandingPage() {
 										Twitter
 									</a>
 									<a
-										href="https://github.com"
+										href="https://github.com/ZiniaResearch/payra"
 										target="_blank"
 										rel="noreferrer"
 										className={navLinkClass}
 									>
 										<RiGithubLine aria-hidden className="size-4 shrink-0" />
 										GitHub
-									</a>
-									<a
-										href="https://instagram.com"
-										target="_blank"
-										rel="noreferrer"
-										className={navLinkClass}
-									>
-										<RiInstagramLine aria-hidden className="size-4 shrink-0" />
-										Instagram
 									</a>
 								</nav>
 							</div>
@@ -240,11 +210,6 @@ export function LandingPage() {
 						</div>
 					</div>
 				</footer>
-
-				<BetaWaitlistModal
-					isOpen={waitlistOpen}
-					onOpenChange={setWaitlistOpen}
-				/>
 			</div>
 		</DirectionProvider>
 	);

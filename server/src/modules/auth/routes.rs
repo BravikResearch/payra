@@ -1,9 +1,6 @@
 use super::{browser_key, cookies, google::VerifyError, logout, refresh, repository};
 use crate::{
-    modules::{
-        beta,
-        profile::{COVER_PRESETS, default_avatar_url},
-    },
+    modules::profile::{COVER_PRESETS, default_avatar_url},
     state::AppState,
 };
 use axum::{
@@ -28,15 +25,12 @@ pub(super) struct SessionResponse {
     pub(super) refresh_token_hash: String,
 }
 
-#[derive(Serialize)]
-struct BetaBlockedResponse {
-    error: &'static str,
-    email: String,
-}
-
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
-        .route("/api/auth/google", post(google_login))
+        .route(
+            "/api/auth/google",
+            post(google_login).layer(DefaultBodyLimit::max(8192)),
+        )
         .route(
             "/api/auth/refresh",
             post(refresh::refresh).layer(DefaultBodyLimit::max(4096)),
@@ -70,23 +64,6 @@ async fn google_login(
         }
     };
 
-    if state.beta_restricted {
-        let approved = beta::is_email_approved(&state.pool, &identity.email)
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        if !approved {
-            return Ok((
-                StatusCode::FORBIDDEN,
-                [(CACHE_CONTROL, HeaderValue::from_static("no-store"))],
-                Json(BetaBlockedResponse {
-                    error: "beta_access_required",
-                    email: identity.email,
-                }),
-            )
-                .into_response());
-        }
-    }
-
     let default_avatar_url = default_avatar_url(&state.media_base_url);
     let cover_urls = COVER_PRESETS.map(|preset| preset.url(&state.media_base_url));
 
@@ -111,13 +88,17 @@ async fn google_login(
         })
         .unwrap_or(default_avatar_url.as_str());
 
-    let account_id = match repository::find_or_create_google_account(
-        &state.pool,
-        &identity.sub,
-        &identity.email,
+    let profile = repository::GoogleAccountProfile {
+        google_sub: &identity.sub,
+        email: &identity.email,
         name,
         avatar_url,
-        &cover_urls,
+        cover_urls: &cover_urls,
+    };
+    let account_id = match repository::find_or_create_google_account(
+        &state.pool,
+        &profile,
+        state.starter_credits,
     )
     .await
     {

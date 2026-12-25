@@ -35,10 +35,11 @@ Implemented:
 - **Messages** reads account-scoped history with server-side search, filters,
   sorting, and pagination. It supports queued edits, individual and bulk
   deletion, and starting a new draft from an eligible job.
-- **Private beta allowlist & waitlist** (`beta_access` table, toggled via
-  `BETA_RESTRICTED=true`): `POST /api/auth/google` blocks unapproved emails
-  with `403 beta_access_required` before creating an account, and
-  `POST /api/beta/waitlist` records access requests from `/` and `/login`.
+- **Starter credits** (`starter_credit_claims` table, configured via
+  `STARTER_CREDITS` / `STARTER_CREDIT_VALIDITY_DAYS`, defaulting to 10 credits
+  valid for 90 days): first Google sign-in atomically claims a SHA-256 hash of
+  the Google subject and grants free credits once, even if the account is
+  deleted and recreated.
 - **Connect with AI** (`/connect-ai`) lets users create, copy once, and revoke
   named Personal Access Tokens (`api_tokens`, up to 10 active keys per account)
   and provides a copy-ready MCP setup snippet.
@@ -48,8 +49,8 @@ Implemented:
   `list_messages`, `schedule_sms`, `edit_sms`, `delete_sms`) that call the
   shared `modules/sms/` service functions directly under the token's account.
 - PostgreSQL 18 Compose service and migrations for accounts, sessions, profiles,
-  SMS recipients, jobs, provider-aware send attempts, credits, API tokens, and
-  beta access.
+  SMS recipients, jobs, provider-aware send attempts, credits, starter credit
+  claims, and API tokens.
 
 Deferred:
 
@@ -59,7 +60,7 @@ Deferred:
 | Workspace/settings/support | Sidebar UI is installed; product actions are not connected or persisted. |
 | Profile | No standalone `/profile` page, avatar cropping tools, or custom cover uploads. |
 | Sign-in routing | Redirecting signed-in browsers away from `/login` and requiring sign-out before a new login are planned, not enforced yet. |
-| Product pages | `/` is a public placeholder and `/analytics` is a page shell. `/billing` shows preview packs for beta users. Checkout, payments, and consent remain planned. |
+| Product pages | `/analytics` is a page shell. `/billing` shows preview packs with email top-up requests. Online checkout, payments, and consent remain planned. |
 | Scheduling safeguards | Idempotent schedule submissions and carrier delivery receipts are deferred. |
 | Deployment/hardening | No application Dockerfiles/Caddy stack, migration subcommand, auth rate limits, or automated auth regression coverage. |
 
@@ -81,7 +82,7 @@ docker compose up -d db
 
 | File | Local settings |
 | --- | --- |
-| `server/.env` | Example `DATABASE_URL`, `BIND_ADDR=127.0.0.1:8000`, `UI_ORIGIN=http://localhost:3000`, `API_ORIGIN=http://localhost:8000`, required `MEDIA_BASE_URL`, Google client ID/secret, distinct access/refresh JWT secrets, optional `BETA_RESTRICTED` (`true`/`false`, default `false`), required `SMS_PROVIDER` (`android`), and `GATEWAY_API_KEY_SHA256` (required when `SMS_PROVIDER=android`). |
+| `server/.env` | Example `DATABASE_URL`, `BIND_ADDR=127.0.0.1:8000`, `UI_ORIGIN=http://localhost:3000`, `API_ORIGIN=http://localhost:8000`, required `MEDIA_BASE_URL`, Google client ID/secret, distinct access/refresh JWT secrets, optional `STARTER_CREDITS` (default `10`) and `STARTER_CREDIT_VALIDITY_DAYS` (default `90`), required `SMS_PROVIDER` (`android` or `sms_bangladesh`), and `GATEWAY_API_KEY_SHA256` (required when `SMS_PROVIDER=android`). |
 | `ui/.env` | The same public client ID as `VITE_GOOGLE_CLIENT_ID`; `VITE_API_URL=http://localhost:8000`. |
 
 Generate each JWT secret independently, for example with `openssl rand -base64 32`,
@@ -175,7 +176,7 @@ server/
 └── src/
     ├── main.rs                 Loads .env, boots Tokio, calls payra::serve()
     ├── lib.rs                  Library facade: serve() and sms_delivery exports for sms_scheduler
-    ├── config.rs               API settings and SMS_PROVIDER / DeliveryBackend loader
+    ├── config.rs               API settings, starter credits, and SMS_PROVIDER / DeliveryBackend loader
     ├── db.rs                   Shared SQLx pool
     ├── router.rs               Public/protected groups and CORS
     ├── state.rs                Shared state and pool extraction
@@ -184,8 +185,8 @@ server/
         ├── mod.rs
         ├── auth/
         │   ├── mod.rs
-        │   ├── routes.rs       Google login (with beta_access gate) and auth route registration
-        │   ├── repository.rs   Account/session SQL
+        │   ├── routes.rs       Google login and auth route registration
+        │   ├── repository.rs   Account/session SQL and one-time starter credit grants
         │   ├── google.rs       Code exchange and ID-token verification
         │   ├── tokens.rs       JWT issuance/verification
         │   ├── middleware.rs   Local access verification
@@ -194,10 +195,6 @@ server/
         │   ├── proof.rs        ES256 purpose/URL/hash verification
         │   ├── refresh.rs      Rotation and reuse revocation
         │   └── logout.rs       Signed/idempotent logout
-        ├── beta/
-        │   ├── mod.rs          Exports beta waitlist routes and is_email_approved()
-        │   ├── routes.rs       Public POST /api/beta/waitlist validation and handler
-        │   └── repository.rs   beta_access lookup and status-safe upsert SQL
         ├── health/
         │   ├── mod.rs
         │   └── routes.rs       Database health
@@ -296,7 +293,7 @@ ui/src/
 │   │   ├── queries.ts              Session-scoped saved contacts and job pages
 │   │   └── mutations.ts            Contact and job writes with cache refresh
 │   ├── billing/
-│   │   └── BuyCreditsPage.tsx       Empty credits shell
+│   │   └── BuyCreditsPage.tsx       Credit packs and email top-up modal
 │   └── tokens/
 │       ├── api-token.ts             Branded token types, boundary parsers, and MCP snippet builder
 │       ├── queries.ts               Session-scoped active API token query
@@ -466,7 +463,7 @@ statuses and how a send result differs from a delivery receipt.
 
 Verify checkout with the provider, then confirm the order and grant credits
 once in one database transaction. Reconcile delayed provider notifications.
-Use exact integer minor units for payment amounts. Beta credit reservations and
+Use exact integer minor units for payment amounts. Credit reservations and
 settlement are described in the [system design](system-design.md#credit-lifecycle).
 
 Recipient consent, delivery receipts, and production deployment remain future
